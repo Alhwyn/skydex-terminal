@@ -189,7 +189,6 @@ impl App {
         let id = row.id.clone();
         if row.kind == "Follow-up" && self.db.get(&row.slug).is_some_and(|r| r.kind == "Finding") {
             let parent = row.slug.clone();
-            self.p.unread.remove(&id);
             self.read_report(parent);
             self.highlighted_update = Some(id);
         } else {
@@ -720,6 +719,35 @@ mod tests {
         assert_eq!(a.filter, 2);
         assert_eq!(a.current().unwrap().id, update.id);
     }
+    #[test]
+    fn previewing_parent_keeps_followup_unread_until_opened() {
+        let mut a = app();
+        let id = a
+            .rows
+            .iter()
+            .find(|id| a.db[*id].kind == "Follow-up")
+            .unwrap()
+            .clone();
+        let parent = a.db[&id].slug.clone();
+        a.p.unread.insert(id.clone());
+        a.key(K::Char('n'));
+        a.key(K::Enter);
+        assert_eq!(a.current().unwrap().id, parent);
+        assert!(a.p.unread.contains(&id));
+        a.apply(Update::Sync(a.db.clone(), 1));
+        a.key(K::Esc);
+        assert_eq!(a.current().unwrap().id, id);
+        assert_eq!(a.p.unread.len(), 1);
+
+        a.key(K::Enter);
+        a.key(K::Enter);
+        assert_eq!(a.current().unwrap().id, id);
+        assert!(a.p.unread.is_empty());
+        assert!(a.save);
+        a.key(K::Esc);
+        assert!(a.rows.is_empty());
+    }
+
     #[test]
     fn open_selected_skydex_link() {
         let mut a = app();
