@@ -107,6 +107,42 @@ fn render_image(
             b,
         );
 }
+// Count the whole thread, including an open follow-up but excluding the finding.
+fn thread_status(current: &Report, parent: &Report, related: &[&Report]) -> String {
+    if parent.slug.is_empty() {
+        return String::new();
+    }
+    let mut notes = 0;
+    let mut corrections = 0;
+    for r in related.iter().copied().chain(std::iter::once(current)) {
+        match r.kind.as_str() {
+            "Follow-up" => notes += 1,
+            "Correction" => corrections += 1,
+            _ => {}
+        }
+    }
+    let mut status = if parent.count > notes + corrections {
+        format!(
+            " · {} update{} · o Skydex",
+            parent.count,
+            if parent.count == 1 { "" } else { "s" }
+        )
+    } else {
+        let mut counts = format!(" · {notes} follow-up{}", if notes == 1 { "" } else { "s" });
+        if corrections > 0 {
+            counts.push_str(&format!(
+                " · {corrections} correction{}",
+                if corrections == 1 { "" } else { "s" }
+            ))
+        }
+        counts
+    };
+    if !related.is_empty() {
+        status.push_str(" · Enter related")
+    }
+    status
+}
+
 impl App {
     pub(crate) fn related(&self) -> Vec<&Report> {
         let mut v: Vec<_> = self
@@ -314,6 +350,7 @@ impl App {
                 "Loading published details…"
             }))
         }
+        let status = thread_status(d, p, &related);
         if !related.is_empty() {
             heading(&mut refs, "Related · Enter to select");
             for f in related {
@@ -338,7 +375,12 @@ impl App {
         let h = panel(
             b,
             header,
-            &format!("{} · {} UTC · {}", d.kind, date(d.at, "%F %R"), d.by),
+            &format!(
+                "{}{status} · {} UTC · {}",
+                d.kind,
+                date(d.at, "%F %R"),
+                d.by
+            ),
             false,
         );
         put(
@@ -442,4 +484,44 @@ impl App {
 }
 fn start_row(selected: u16, height: u16) -> usize {
     selected.saturating_sub(height.saturating_sub(1)) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn thread_counts_keep_corrections_separate() {
+        let mut finding = Report {
+            slug: "star".into(),
+            kind: "Finding".into(),
+            ..Default::default()
+        };
+        let follow = Report {
+            kind: "Follow-up".into(),
+            ..Default::default()
+        };
+        let correction = Report {
+            kind: "Correction".into(),
+            ..Default::default()
+        };
+        assert_eq!(thread_status(&finding, &finding, &[]), " · 0 follow-ups");
+        assert_eq!(
+            thread_status(&finding, &finding, &[&follow]),
+            " · 1 follow-up · Enter related"
+        );
+        assert_eq!(
+            thread_status(&follow, &finding, &[&finding, &correction]),
+            " · 1 follow-up · 1 correction · Enter related"
+        );
+        assert_eq!(
+            thread_status(&finding, &finding, &[&follow, &follow]),
+            " · 2 follow-ups · Enter related"
+        );
+        finding.count = 2;
+        assert_eq!(
+            thread_status(&finding, &finding, &[]),
+            " · 2 updates · o Skydex"
+        );
+        assert!(thread_status(&Report::default(), &Report::default(), &[]).is_empty());
+    }
 }
