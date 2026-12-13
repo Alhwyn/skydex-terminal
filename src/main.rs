@@ -66,6 +66,8 @@ struct App {
     pending: Option<Request>,
     viewer: media::Viewer,
     open_slug: Option<String>,
+    reader_id: Option<String>,
+    highlighted_update: Option<String>,
     browser_url: Option<String>,
     browser_error: bool,
     save: bool,
@@ -79,6 +81,9 @@ fn date(t: i64, fmt: &str) -> String {
 }
 impl App {
     fn current(&self) -> Option<&Report> {
+        if self.view == View::Read {
+            return self.reader_id.as_ref().and_then(|id| self.db.get(id));
+        }
         self.rows.get(self.idx).and_then(|s| self.db.get(s))
     }
     fn parent(&self) -> Option<&Report> {
@@ -180,18 +185,31 @@ impl App {
         }
     }
     fn read(&mut self) {
-        if let Some(id) = self.rows.get(self.idx) {
-            let r = &self.db[id];
-            self.p.unread.remove(id);
-            self.save = true;
-            self.viewer = Default::default();
-            self.view = View::Read;
-            self.scroll = 0;
-            self.tab = 0;
-            if !r.slug.is_empty() {
-                self.open_slug = Some(r.slug.clone());
-            }
+        let Some(row) = self.current() else { return };
+        let id = row.id.clone();
+        if row.kind == "Follow-up" && self.db.get(&row.slug).is_some_and(|r| r.kind == "Finding") {
+            let parent = row.slug.clone();
+            self.read_report(parent);
+            self.highlighted_update = Some(id);
+        } else {
+            self.read_report(id);
         }
+    }
+    fn selected_update(&self) -> Option<&Report> {
+        let update = self.db.get(self.highlighted_update.as_ref()?)?;
+        (update.slug == self.current()?.id).then_some(update)
+    }
+    fn read_report(&mut self, id: String) {
+        let Some(r) = self.db.get(&id) else { return };
+        self.p.unread.remove(&id);
+        self.save = true;
+        self.viewer = Default::default();
+        self.view = View::Read;
+        self.scroll = 0;
+        self.tab = 0;
+        self.open_slug = (!r.slug.is_empty()).then(|| r.slug.clone());
+        self.reader_id = Some(id);
+        self.highlighted_update = None;
     }
     fn shift(&mut self, delta: isize) {
         if self.view == View::Read && self.tab == 3 {
@@ -280,6 +298,8 @@ impl App {
             if k == K::Enter {
                 if self.tab == 3 {
                     self.open_related()
+                } else if let Some(update) = self.selected_update() {
+                    self.read_report(update.id.clone())
                 } else if !self.related().is_empty() {
                     self.tab = 3;
                     self.scroll = 0
@@ -323,9 +343,9 @@ impl App {
             K::Home => self.shift(-100000),
             K::End => self.shift(100000),
             K::Char('w') => {
-                if let Some(id) = self.rows.get(self.idx) {
-                    if !self.p.saved.remove(id) {
-                        self.p.saved.insert(id.clone());
+                if let Some(id) = self.current().map(|r| r.id.clone()) {
+                    if !self.p.saved.remove(&id) {
+                        self.p.saved.insert(id);
                     }
                     self.save = true;
                     if self.filter == 5 && self.view == View::Main {
@@ -700,17 +720,76 @@ mod tests {
         }
     }
     #[test]
+    fn followup_survives_refresh_and_returns_to_filtered_feed() {
+        let mut a = app();
+        a.filter = 2;
+        a.rebuild(false);
+        let update = a.current().unwrap().clone();
+        assert_eq!(update.kind, "Follow-up");
+        assert!(!a.rows.contains(&update.slug));
+        a.key(K::Enter);
+        a.apply(Update::Sync(a.db.clone(), 1));
+        assert_eq!(a.current().unwrap().id, update.slug);
+        assert_eq!(a.selected_update().unwrap().id, update.id);
+        for (w, h) in [(80, 24), (125, 40), (271, 70)] {
+            let mut b = Buffer::empty(Rect::new(0, 0, w, h));
+            a.draw(&mut b);
+            let text: String = b.content.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains("SELECTED FOLLOW-UP"));
+        }
+        a.key(K::Enter);
+        assert_eq!(a.current().unwrap().id, update.id);
+        a.key(K::Esc);
+        assert_eq!(a.filter, 2);
+        assert_eq!(a.current().unwrap().id, update.id);
+    }
+    #[test]
+    fn previewing_parent_keeps_followup_unread_until_opened() {
+        let mut a = app();
+        let id = a
+            .rows
+            .iter()
+            .find(|id| a.db[*id].kind == "Follow-up")
+            .unwrap()
+            .clone();
+        let parent = a.db[&id].slug.clone();
+        a.p.unread.insert(id.clone());
+        a.key(K::Char('n'));
+        a.key(K::Enter);
+        assert_eq!(a.current().unwrap().id, parent);
+        assert!(a.p.unread.contains(&id));
+        a.apply(Update::Sync(a.db.clone(), 1));
+        a.key(K::Esc);
+        assert_eq!(a.current().unwrap().id, id);
+        assert_eq!(a.p.unread.len(), 1);
+
+        a.key(K::Enter);
+        a.key(K::Enter);
+        assert_eq!(a.current().unwrap().id, id);
+        assert!(a.p.unread.is_empty());
+        assert!(a.save);
+        a.key(K::Esc);
+        assert!(a.rows.is_empty());
+    }
+
+    #[test]
     fn open_selected_skydex_link() {
         let mut a = app();
         a.idx = a
             .rows
             .iter()
-            .position(|id| a.db[id].link.contains("#followup-"))
+            .position(|id| a.db[id].kind == "Follow-up")
             .unwrap();
         let link = a.current().unwrap().link.clone();
         a.key(K::Char('o'));
         assert_eq!(a.browser_url.take(), Some(link.clone()));
+        let parent = a.parent().unwrap().clone();
         a.read();
+        assert_eq!(a.current().unwrap().id, parent.id);
+        assert_eq!(a.selected_update().unwrap().link, link);
+        a.key(K::Char('o'));
+        assert_eq!(a.browser_url.take(), Some(parent.link));
+        a.key(K::Enter);
         a.key(K::Char('o'));
         assert_eq!(a.browser_url.take(), Some(link));
         a.key(K::Enter);

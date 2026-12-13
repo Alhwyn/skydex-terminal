@@ -108,7 +108,12 @@ fn render_image(
         );
 }
 // Count the whole thread, including an open follow-up but excluding the finding.
-fn thread_status(current: &Report, parent: &Report, related: &[&Report]) -> String {
+fn thread_status(
+    current: &Report,
+    parent: &Report,
+    related: &[&Report],
+    highlighted: bool,
+) -> String {
     if parent.slug.is_empty() {
         return String::new();
     }
@@ -138,7 +143,11 @@ fn thread_status(current: &Report, parent: &Report, related: &[&Report]) -> Stri
         counts
     };
     if !related.is_empty() {
-        status.push_str(" · Enter related")
+        status.push_str(if highlighted {
+            " · Enter follow-up"
+        } else {
+            " · Enter related"
+        })
     }
     status
 }
@@ -158,14 +167,7 @@ impl App {
     }
     pub(crate) fn open_related(&mut self) {
         if let Some(r) = self.related().get(self.scroll as usize) {
-            let id = r.id.clone();
-            if !self.rows.contains(&id) {
-                self.reset()
-            }
-            if let Some(index) = self.rows.iter().position(|k| *k == id) {
-                self.idx = index;
-                self.read()
-            }
+            self.read_report(r.id.clone());
         }
     }
     pub(super) fn report(&mut self, b: &mut Buffer, area: Rect) {
@@ -350,10 +352,29 @@ impl App {
                 "Loading published details…"
             }))
         }
-        let status = thread_status(d, p, &related);
+        let selected = self.selected_update();
+        let status = thread_status(d, p, &related, selected.is_some());
+        if let Some(update) = selected {
+            let target = if count == 3 { &mut refs } else { &mut summary };
+            let mut selected = vec![
+                Line::styled("SELECTED FOLLOW-UP · Enter to read", CY),
+                Line::styled(update.title.clone(), C[1]),
+                Line::styled(format!("{} · {}", date(update.at, "%F"), update.by), DIM),
+                Line::default(),
+            ];
+            selected.append(target);
+            *target = selected;
+        }
         if !related.is_empty() {
-            heading(&mut refs, "Related · Enter to select");
+            if selected.is_none() {
+                heading(&mut refs, "Related · Enter to select")
+            } else if related.len() > 1 {
+                heading(&mut refs, "Other updates")
+            }
             for f in related {
+                if selected.is_some_and(|item| item.id == f.id) {
+                    continue;
+                }
                 refs.push(Line::styled(
                     format!("{} · {}", date(f.at, "%F"), f.kind),
                     if f.kind == "Correction" { C[3] } else { C[4] },
@@ -504,24 +525,27 @@ mod tests {
             kind: "Correction".into(),
             ..Default::default()
         };
-        assert_eq!(thread_status(&finding, &finding, &[]), " · 0 follow-ups");
         assert_eq!(
-            thread_status(&finding, &finding, &[&follow]),
+            thread_status(&finding, &finding, &[], false),
+            " · 0 follow-ups"
+        );
+        assert_eq!(
+            thread_status(&finding, &finding, &[&follow], false),
             " · 1 follow-up · Enter related"
         );
         assert_eq!(
-            thread_status(&follow, &finding, &[&finding, &correction]),
+            thread_status(&follow, &finding, &[&finding, &correction], false),
             " · 1 follow-up · 1 correction · Enter related"
         );
         assert_eq!(
-            thread_status(&finding, &finding, &[&follow, &follow]),
+            thread_status(&finding, &finding, &[&follow, &follow], false),
             " · 2 follow-ups · Enter related"
         );
         finding.count = 2;
         assert_eq!(
-            thread_status(&finding, &finding, &[]),
+            thread_status(&finding, &finding, &[], false),
             " · 2 updates · o Skydex"
         );
-        assert!(thread_status(&Report::default(), &Report::default(), &[]).is_empty());
+        assert!(thread_status(&Report::default(), &Report::default(), &[], false).is_empty());
     }
 }
