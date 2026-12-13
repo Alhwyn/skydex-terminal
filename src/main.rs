@@ -1,3 +1,568 @@
-fn main() {
-    println!("Hello, world!");
+mod data;
+mod sync;
+mod ui;
+use chrono::{DateTime, Utc};
+use crossterm::event::{self, Event, KeyCode as K, KeyModifiers, MouseEventKind};
+use data::*;
+use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    io,
+    time::{Duration, Instant},
+};
+use sync::{Request, Update};
+#[derive(Default, Serialize, Deserialize)]
+struct Prefs {
+    red: bool,
+    saved: BTreeSet<String>,
+    unread: BTreeSet<String>,
+}
+#[derive(Default, PartialEq, Clone, Copy)]
+enum View {
+    #[default]
+    Main,
+    Read,
+    Plot,
+    Help,
+    Activity,
+}
+const FILTERS: [&str; 7] = [
+    "Wire",
+    "Finding",
+    "Follow-up",
+    "Correction",
+    "Press",
+    "Saved",
+    "Unread",
+];
+#[derive(Default)]
+struct App {
+    db: Catalog,
+    p: Prefs,
+    rows: Vec<String>,
+    idx: usize,
+    offset: usize,
+    cat: usize,
+    filter: usize,
+    sort: usize,
+    query: String,
+    typing: bool,
+    view: View,
+    scroll: u16,
+    tab: usize,
+    range: usize,
+    authors: Vec<(String, usize)>,
+    author: Option<String>,
+    ai: usize,
+    charts: bool,
+    map: bool,
+    last: i64,
+    state: String,
+    rect: [Rect; 6],
+    detail: Option<(String, Value)>,
+    pending: Option<Request>,
+    save: bool,
+    focus: usize,
+}
+fn date(t: i64, fmt: &str) -> String {
+    DateTime::<Utc>::from_timestamp(t, 0)
+        .unwrap_or_default()
+        .format(fmt)
+        .to_string()
+}
+impl App {
+    fn current(&self) -> Option<&Report> {
+        self.rows.get(self.idx).and_then(|s| self.db.get(s))
+    }
+    fn parent(&self) -> Option<&Report> {
+        let r = self.current()?;
+        self.db.get(&r.slug).or(Some(r))
+    }
+    fn rebuild(&mut self, keep: bool) {
+        let id = self.rows.get(self.idx).cloned();
+        let reading = keep && self.view == View::Read;
+        let screen = self.idx.saturating_sub(self.offset);
+        let q = self.query.to_lowercase();
+        self.rows = self
+            .db
+            .values()
+            .filter(|r| {
+                (self.cat == 0 || r.cat == self.cat)
+                    && match self.filter {
+                        0 => true,
+                        5 => self.p.saved.contains(&r.id),
+                        6 => self.p.unread.contains(&r.id),
+                        i => r.kind == FILTERS[i],
+                    }
+                    && self.author.as_ref().is_none_or(|a| a == &r.by)
+                    && (!self.charts || r.plot.is_some())
+                    && (q.is_empty()
+                        || [&r.title, &r.desc, &r.by, &r.slug]
+                            .iter()
+                            .any(|s| s.to_lowercase().contains(&q)))
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        self.rows.sort_unstable_by(|a, b| {
+            let (x, y) = (&self.db[a], &self.db[b]);
+            match self.sort {
+                1 => y.count.cmp(&x.count),
+                2 => x.title.cmp(&y.title),
+                _ => y.at.cmp(&x.at),
+            }
+            .then(a.cmp(b))
+        });
+        if reading
+            && let Some(id) = &id
+            && self.db.contains_key(id)
+            && !self.rows.contains(id)
+        {
+            self.rows.insert(self.idx.min(self.rows.len()), id.clone())
+        }
+        self.idx = if keep {
+            id.and_then(|k| self.rows.iter().position(|s| s == &k))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.offset = if keep {
+            self.idx.saturating_sub(screen)
+        } else {
+            0
+        };
+    }
+    fn reset(&mut self) {
+        self.author = None;
+        self.filter = 0;
+        self.cat = 0;
+        self.sort = 0;
+        self.query.clear();
+        self.charts = false;
+        self.focus = 0;
+        self.rebuild(false)
+    }
+    fn apply(&mut self, u: Update) {
+        match u {
+            Update::Fail(msg) => self.state = msg,
+            Update::Checked(t) => {
+                self.last = t;
+                self.state = "Online".into()
+            }
+            Update::Detail(s, d) => {
+                if self.parent().is_some_and(|r| r.slug == s) {
+                    self.detail = Some((s, d))
+                }
+            }
+            Update::Sync(db, t) => {
+                self.p
+                    .unread
+                    .extend(db.keys().filter(|id| !self.db.contains_key(*id)).cloned());
+                self.p.unread.retain(|k| db.contains_key(k));
+                self.db = db;
+                self.authors.clear();
+                self.save = true;
+                self.rebuild(true);
+                self.apply(Update::Checked(t));
+            }
+        }
+    }
+    fn read(&mut self) {
+        if let Some(id) = self.rows.get(self.idx) {
+            let r = &self.db[id];
+            self.p.unread.remove(id);
+            self.save = true;
+            self.view = View::Read;
+            self.scroll = 0;
+            self.tab = 0;
+            if !r.slug.is_empty() {
+                self.pending = Some(Request::Read(r.slug.clone()));
+            }
+        }
+    }
+    fn shift(&mut self, delta: isize) {
+        if self.view == View::Read || self.view == View::Help {
+            self.scroll = (self.scroll as usize)
+                .saturating_add_signed(delta)
+                .min(65535) as u16;
+            return;
+        }
+        if self.focus == 1 {
+            self.cat = self.cat.saturating_add_signed(delta).min(5);
+            self.rebuild(false)
+        } else if self.focus == 2 {
+            self.ai = self
+                .ai
+                .saturating_add_signed(delta)
+                .min(self.authors.len().saturating_sub(1))
+        } else {
+            self.idx = self
+                .idx
+                .saturating_add_signed(delta)
+                .min(self.rows.len().saturating_sub(1))
+        }
+    }
+    fn key(&mut self, k: K) -> bool {
+        if self.typing {
+            match k {
+                K::Char(c) => self.query.push(c),
+                K::Backspace => {
+                    self.query.pop();
+                }
+                K::Esc => {
+                    self.query.clear();
+                    self.typing = false
+                }
+                K::Enter => self.typing = false,
+                _ => {}
+            }
+            self.rebuild(false);
+            return false;
+        }
+        if matches!(k, K::Char('q') | K::Esc) {
+            if self.view != View::Main {
+                self.view = View::Main;
+                self.scroll = 0;
+                self.map = false;
+                if matches!(self.filter, 5 | 6) {
+                    self.rebuild(true)
+                }
+            } else if k == K::Esc {
+                self.reset()
+            } else {
+                return true;
+            }
+            return false;
+        }
+        match k {
+            K::Char('d' | 'D') => {
+                self.p.red = !self.p.red;
+                self.save = true
+            }
+            K::Char('?') => {
+                self.view = View::Help;
+                self.scroll = 0
+            }
+            K::Char('r') => self.pending = Some(Request::Refresh),
+            K::Down | K::Char('j') => self.shift(1),
+            K::Up | K::Char('k') => self.shift(-1),
+            K::PageDown => self.shift(10),
+            K::PageUp => self.shift(-10),
+            K::Home => self.shift(-100000),
+            K::End => self.shift(100000),
+            K::Char('w') => {
+                if let Some(id) = self.rows.get(self.idx) {
+                    if !self.p.saved.remove(id) {
+                        self.p.saved.insert(id.clone());
+                    }
+                    self.save = true;
+                    if self.filter == 5 && self.view == View::Main {
+                        self.rebuild(true)
+                    }
+                }
+            }
+            K::Char('g' | 'm') => {
+                self.map = k == K::Char('m');
+                self.view = View::Plot;
+                self.focus = 0
+            }
+            K::Char('t') => self.range = (self.range + 1) % 4,
+            K::Tab | K::Right | K::Left | K::BackTab if self.view == View::Read => {
+                self.tab = (self.tab
+                    + if matches!(k, K::Left | K::BackTab) {
+                        3
+                    } else {
+                        1
+                    })
+                    % 4;
+                self.scroll = 0
+            }
+            _ if self.view != View::Main => {}
+            K::Tab | K::BackTab => self.focus = (self.focus + if k == K::Tab { 1 } else { 2 }) % 3,
+            K::Char('a') => self.focus = if self.focus == 2 { 0 } else { 2 },
+            K::Char('/') => {
+                self.typing = true;
+                self.focus = 0
+            }
+            K::Char('b') => {
+                self.filter = 5;
+                self.focus = 0;
+                self.rebuild(false)
+            }
+            K::Char('n') => {
+                self.reset();
+                self.filter = 6;
+                self.rebuild(false)
+            }
+            K::Char('f') | K::Right | K::Left => {
+                self.filter = (self.filter + if k == K::Left { 6 } else { 1 }) % 7;
+                self.focus = 0;
+                self.rebuild(false)
+            }
+            K::Char('s') => {
+                self.sort = (self.sort + 1) % 3;
+                self.rebuild(false)
+            }
+            K::Char('c') => {
+                self.charts = !self.charts;
+                self.rebuild(false)
+            }
+            K::Char('x') => self.view = View::Activity,
+            K::Enter => match self.focus {
+                1 => self.focus = 0,
+                2 => {
+                    self.author = self.authors.get(self.ai).map(|x| x.0.clone());
+                    self.focus = 0;
+                    self.rebuild(false)
+                }
+                _ => self.read(),
+            },
+            _ => {}
+        }
+        false
+    }
+    fn mouse(&mut self, m: event::MouseEvent) {
+        match m.kind {
+            MouseEventKind::ScrollDown => self.shift(3),
+            MouseEventKind::ScrollUp => self.shift(-3),
+            MouseEventKind::Down(_) if self.view == View::Main => {
+                let Some(i) = self
+                    .rect
+                    .iter()
+                    .position(|r| r.contains((m.column, m.row).into()))
+                else {
+                    return;
+                };
+                let y = (m.row - self.rect[i].y) as usize;
+                match i {
+                    0 => self.view = View::Activity,
+                    1 if (1..=6).contains(&y) => {
+                        self.cat = y - 1;
+                        self.rebuild(false)
+                    }
+                    2 => self.view = View::Plot,
+                    3 => self.read(),
+                    4 if y > 0 => {
+                        self.focus = 0;
+                        let n = self.offset + y - 1;
+                        if n == self.idx {
+                            self.read()
+                        } else if n < self.rows.len() {
+                            self.idx = n
+                        }
+                    }
+                    5 if y > 0 => {
+                        self.focus = 2;
+                        self.ai = (self
+                            .ai
+                            .saturating_sub((self.rect[5].height as usize).saturating_sub(2))
+                            + y
+                            - 1)
+                        .min(self.authors.len().saturating_sub(1));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|x| !matches!(x.as_str(), "--red" | "--offline" | "--normal"))
+    {
+        println!("skydex [--red | --normal] [--offline]   ? for controls");
+        return Ok(());
+    }
+    let db = sync::db();
+    let offline = args.iter().any(|x| x == "--offline");
+    let mut a = App {
+        db: sync::load(&db),
+        last: sync::read(&db, "last")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        state: if offline { "Offline" } else { "Syncing" }.into(),
+        p: sync::read(&db, "prefs")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    for arg in args {
+        if arg != "--offline" {
+            a.p.red = arg == "--red";
+            a.save = true
+        }
+    }
+    a.rebuild(false);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sync::worker(db, rx, send, offline));
+    let (save, writes) = std::sync::mpsc::channel::<String>();
+    let writer = std::thread::spawn(move || {
+        let db = sync::db();
+        for prefs in writes {
+            sync::write(&db, "prefs", &prefs)?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    });
+    // Color conveys the selection and night mode must not fall back to bright white.
+    crossterm::style::force_color_output(true);
+    let indexed = std::env::var("TERM_PROGRAM").as_deref() == Ok("Apple_Terminal");
+    let mut terminal = ratatui::init();
+    let panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |event| {
+        let _ = crossterm::execute!(io::stdout(), event::DisableMouseCapture);
+        panic_hook(event);
+    }));
+    let res = (|| -> io::Result<()> {
+        crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
+        let mut last = Instant::now();
+        let mut dirty = true;
+        loop {
+            while let Ok(u) = recv.try_recv() {
+                a.apply(u);
+                dirty = true
+            }
+            if a.save {
+                let _ = save.send(serde_json::to_string(&a.p)?);
+                a.save = false
+            }
+            if let Some(r) = a.pending.take() {
+                let _ = tx.send(r);
+            }
+            if dirty || last.elapsed() >= Duration::from_secs(1) {
+                terminal.draw(|f| {
+                    a.draw(f.buffer_mut());
+                    if indexed {
+                        ui::indexed_colors(f.buffer_mut());
+                    }
+                })?;
+                dirty = false;
+                last = Instant::now()
+            }
+            if !event::poll(Duration::from_millis(100))? {
+                continue;
+            }
+            dirty = true;
+            match event::read()? {
+                Event::Key(k) if k.kind != event::KeyEventKind::Release => {
+                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == K::Char('c')
+                        || a.key(k.code)
+                    {
+                        break;
+                    }
+                }
+                Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved) => a.mouse(m),
+                Event::Resize(..) => {}
+                _ => dirty = false,
+            }
+        }
+        Ok(())
+    })();
+    let _ = tx.send(Request::Stop);
+    let _ = crossterm::execute!(io::stdout(), event::DisableMouseCapture);
+    ratatui::restore();
+    drop(save);
+    if !matches!(writer.join(), Ok(Ok(()))) {
+        return Err(io::Error::other("Could not save preferences"));
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::buffer::Buffer;
+    fn app() -> App {
+        let mut a = App {
+            db: seed(),
+            ..Default::default()
+        };
+        a.rebuild(false);
+        a
+    }
+    #[test]
+    fn sync_preserves_row_and_reader() {
+        let mut a = app();
+        a.idx = 12;
+        a.offset = 7;
+        let id = a.current().unwrap().id.clone();
+        let mut d = a.db.clone();
+        d.insert(
+            "new".into(),
+            Report {
+                id: "new".into(),
+                at: i64::MAX,
+                ..Default::default()
+            },
+        );
+        a.apply(Update::Sync(d.clone(), 1));
+        assert_eq!(a.current().unwrap().id, id);
+        assert_eq!(a.idx - a.offset, 5);
+        a.key(K::Char('n'));
+        assert_eq!(a.rows.len(), 1);
+        a.read();
+        a.apply(Update::Sync(d, 2));
+        assert_eq!(a.current().unwrap().id, "new");
+        assert!(a.p.unread.is_empty());
+    }
+    #[test]
+    fn all_sizes_and_plots() {
+        let mut a = app();
+        a.key(K::Char('c'));
+        assert_eq!(a.rows.len(), 42);
+        for (w, h) in [(45, 12), (64, 20), (80, 24), (130, 43), (166, 58)] {
+            for i in 0..a.rows.len() {
+                a.idx = i;
+                a.draw(&mut Buffer::empty(Rect::new(0, 0, w, h)));
+            }
+        }
+    }
+    #[test]
+    fn red_only() {
+        use ratatui::style::Color;
+        let mut a = app();
+        a.key(K::Char('d'));
+        for v in [
+            View::Main,
+            View::Plot,
+            View::Help,
+            View::Read,
+            View::Activity,
+        ] {
+            a.view = v;
+            let mut b = Buffer::empty(Rect::new(0, 0, 112, 38));
+            a.draw(&mut b);
+            for c in b.content {
+                assert!(matches!(c.fg, Color::Rgb(_, 0, 0)) && matches!(c.bg, Color::Rgb(_, 0, 0)))
+            }
+        }
+    }
+    #[test]
+    fn find_save_and_read() {
+        let mut a = app();
+        for c in "/gaia-blackout-420".chars() {
+            a.key(K::Char(c));
+        }
+        a.key(K::Enter);
+        a.key(K::Char('w'));
+        a.reset();
+        a.key(K::Char('b'));
+        assert_eq!(a.rows.len(), 1);
+        a.read();
+        assert_eq!(a.parent().unwrap().slug, "gaia-blackout-420");
+    }
+    #[test]
+    fn cache_and_malformed_pages() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE cache(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+            .unwrap();
+        sync::write(&db, "data", "invalid").unwrap();
+        assert_eq!(sync::load(&db).len(), 1086);
+        assert!(index("not html").is_none());
+        assert!(news("oops", &Catalog::new()).is_none());
+    }
 }
