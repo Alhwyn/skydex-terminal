@@ -673,7 +673,8 @@ mod tests {
                 serde_json::json!({"_viewer":{"ra":12,"dec":20,"fovArcsec":60}}),
             ));
             a.draw(&mut b);
-            assert_eq!(a.viewer.request.is_some(), !media::text_mode());
+            let preview = a.viewer.request.as_ref().unwrap().dimensions;
+            assert!(preview.width > 0 && preview.width < w / 2);
             a.key(K::Char('i'));
             a.draw(&mut b);
             assert!(a.viewer.request.is_some());

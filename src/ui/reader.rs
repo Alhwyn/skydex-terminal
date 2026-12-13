@@ -354,11 +354,10 @@ impl App {
         } else {
             (area.height * 43 / 100).max(9).min(area.height - 9)
         };
-        let defer_image = media::text_mode() && graph_data.is_some() && !assets.is_empty();
-        let left = if assets.is_empty() || defer_image {
+        let left = if assets.is_empty() {
             0
         } else if graph_data.is_some() {
-            area.width * 36 / 100
+            area.width * 40 / 100
         } else {
             area.width / 2
         };
@@ -420,11 +419,7 @@ impl App {
                     width: area.width - left,
                     ..visuals
                 },
-                &if defer_image {
-                    format!("{graph_title} · i view figure · {} available", assets.len())
-                } else {
-                    graph_title.to_owned()
-                },
+                graph_title,
                 false,
             );
             if let Some(q) = graph_data {
