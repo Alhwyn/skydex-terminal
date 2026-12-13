@@ -1,4 +1,5 @@
 use super::*;
+mod table;
 use ratatui::text::Span;
 use ratatui_image::Image;
 type Lines = Vec<Line<'static>>;
@@ -283,12 +284,19 @@ impl App {
                 value(&mut summary, x["key"].as_str().unwrap_or(""), &x["value"])
             }
         }
+        let count = if area.width >= 166 {
+            3
+        } else if area.width >= 99 {
+            2
+        } else {
+            1
+        };
+        let evidence_width = usize::from((area.width / count).saturating_sub(4).min(90));
         for x in source["evidence"].as_array().into_iter().flatten() {
-            field(
-                &mut evidence,
-                x["label"].as_str().unwrap_or("Evidence"),
-                &x["value"],
-            )
+            if let Some(text) = x["value"].as_str().filter(|s| !s.is_empty()) {
+                heading(&mut evidence, x["label"].as_str().unwrap_or("Evidence"));
+                table::append(&mut evidence, text, evidence_width);
+            }
         }
         for s in source["sections"].as_array().into_iter().flatten() {
             heading(&mut evidence, s["heading"].as_str().unwrap_or("Evidence"));
@@ -298,7 +306,7 @@ impl App {
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                evidence.push(Line::from(clean(text)))
+                table::append(&mut evidence, text, evidence_width)
             }
         }
         if evidence.is_empty() {
@@ -370,13 +378,6 @@ impl App {
             y: visuals.bottom(),
             height: area.height - 3 - height,
             ..area
-        };
-        let count = if area.width >= 166 {
-            3
-        } else if area.width >= 99 {
-            2
-        } else {
-            1
         };
         let columns = match count {
             3 => vec![

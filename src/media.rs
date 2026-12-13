@@ -240,6 +240,32 @@ fn ink(img: &DynamicImage, job: &Job) -> Option<Picture> {
     }
     Some(Picture::Ink(out))
 }
+// Let iTerm2 scale the full-resolution PNG to a rectangle specified in cells.
+// The library defaults to pixel dimensions, which can overflow a small pane.
+fn inline_image(img: DynamicImage, mut area: Rect, font: (u16, u16)) -> Option<Protocol> {
+    use ratatui_image::protocol::iterm2::Iterm2;
+    let ratio =
+        f64::from(img.width()) * f64::from(font.1) / (f64::from(img.height()) * f64::from(font.0));
+    area.width = area
+        .width
+        .min((f64::from(area.height) * ratio).round() as u16)
+        .max(1);
+    area.height = area
+        .height
+        .min((f64::from(area.width) / ratio).round() as u16)
+        .max(1);
+    let pixels = format!("width={}px;height={}px;", img.width(), img.height());
+    let cells = format!(
+        "width={};height={};preserveAspectRatio=1;",
+        area.width, area.height
+    );
+    let mut proto = Iterm2::new(img, area, false).ok()?;
+    let start = proto.data.find(&pixels)?;
+    proto
+        .data
+        .replace_range(start..start + pixels.len(), &cells);
+    Some(Protocol::ITerm2(proto))
+}
 fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
     let mut img = if j.url.ends_with(".svg") {
         let mut opt = resvg::usvg::Options::default();
@@ -295,11 +321,14 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
         img = DynamicImage::ImageRgba8(buf);
     }
     let mut p = pick();
+    if p.protocol_type() == ProtocolType::Iterm2 {
+        return inline_image(img, j.dimensions, p.font_size()).map(Picture::Native);
+    }
     p.set_background_color([0, 0, 0, 255]);
     p.new_protocol(
         img,
         j.dimensions,
-        Resize::Scale(Some(image::imageops::FilterType::Triangle)),
+        Resize::Scale(Some(image::imageops::FilterType::Lanczos3)),
     )
     .ok()
     .map(Picture::Native)
@@ -481,6 +510,21 @@ mod tests {
             ratatui::style::Color::Rgb(_, 0, 0)
         ));
         assert!(ink(&DynamicImage::new_rgb8(40, 40), &job).is_none());
+    }
+    #[test]
+    fn iterm_preserves_pixels_and_fits_cells() {
+        let img = DynamicImage::new_rgb8(1200, 600);
+        let Some(Protocol::ITerm2(proto)) = inline_image(img, Rect::new(0, 0, 80, 30), (8, 16))
+        else {
+            panic!()
+        };
+        assert_eq!(proto.area, Rect::new(0, 0, 80, 20));
+        assert!(
+            proto
+                .data
+                .contains("width=80;height=20;preserveAspectRatio=1;")
+        );
+        assert!(proto.data.contains("iVBORw0KGgo"));
     }
     #[test]
     fn decode_and_zoom() {

@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 const BG: Color = Color::from_u32(0x1d1d1d);
 const FG: Color = Color::from_u32(0xd4c7b7);
 const DIM: Color = Color::from_u32(0xa49888);
-const CY: Color = Color::from_u32(0x81cde9);
+pub(crate) const CY: Color = Color::from_u32(0x81cde9);
 const C: [Color; 6] = [
     Color::from_u32(0xd89a25),
     Color::from_u32(0xffab55),

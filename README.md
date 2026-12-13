@@ -16,6 +16,19 @@ skydex --offline
 
 For development use `cargo run --release -- --red`. Allow at least 64 × 20 cells. A window around 120 × 40 or larger shows more rows and the author list. Use a font with Braille coverage. The red palette only changes this application. Terminal window chrome, notifications and your shell remain outside its control. The app uses explicit colors for selection and night mode even with NO_COLOR set.
 
+## Optional inline images on macOS
+
+For real images in the top-left report panel, use [iTerm2](https://iterm2.com/documentation-images.html). Apple Terminal can stay your default. If you use Homebrew, install and open iTerm2 with these commands.
+
+```sh
+brew install --cask iterm2
+open -a iTerm
+```
+
+Run `skydex` **inside iTerm2** outside tmux. Open a report with Enter. Press `i` for a full-screen figure, `+` to zoom, `h j k l` to pan, and `0` to reset. Skydex sends the decoded raster at source resolution as PNG and fits it to the pane. Zoom crops from the source. The detail available depends on the original survey or figure.
+
+If automatic detection fails inside iTerm2, run `SKYDEX_GRAPHICS=iterm2 skydex`. Apple Terminal uses text previews and cannot gain image support from this setting.
+
 ## Controls
 
 | Key | Action |
@@ -42,13 +55,13 @@ For development use `cargo run --release -- --red`. Allow at least 64 × 20 cell
 
 ## Reading the sky map
 
-The dashboard plots catalog positions in equatorial coordinates. North is up and right ascension increases to the left. Colors match the topic index. The map follows the topic filter and marks the selected finding or a follow-up’s parent with ╋. Findings without valid coordinates have no marker. Several objects can share a terminal cell. These are published positions, not current ephemerides or local visibility predictions.
+The dashboard plots catalog positions in equatorial coordinates. North is up and right ascension increases to the left. Colors match the topic index. The map follows the topic filter and marks the selected finding or a follow-up’s parent with `+`. Findings without valid coordinates have no marker. Several objects can share a terminal cell. These are published positions, not current ephemerides or local visibility predictions.
 
 When a plot is unavailable, the nearest findings panel ranks other catalog entries by great-circle angular separation in degrees. This does not establish physical proximity. Click a neighbor to select it. Selecting a neighbor outside your filter resets the filter.
 
 ## Reading a report
 
-Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
+Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Evidence tables wrap within columns and switch to labeled rows when space is tight. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
 
 Graphs connect samples only for published line series. Small aligned datasets include a value table when space permits. Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. The selected figure appears at top left beside the graph, including in Apple Terminal and tmux. Press `i` to inspect it full screen. Text previews use high-contrast Braille for light-background diagrams and colored half-blocks for photographs. Zoom with `+` to resolve small details. Image-capable terminals can display the original raster alongside the graph. Set `SKYDEX_GRAPHICS=blocks`, `kitty`, `iterm2` or `sixel` to override detection. For precise readings use the source data.
 
