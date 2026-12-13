@@ -64,7 +64,7 @@ When a plot is unavailable, the nearest findings panel ranks other catalog entri
 
 ## Reading a report
 
-Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Evidence tables wrap within columns and switch to labeled rows when space is tight. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
+Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Evidence tables wrap within columns and switch to labeled rows when space is tight. Wide terminals show up to three columns. The header shows the follow-up count for the whole finding, with corrections counted separately. Press Enter to browse related reports. If only the total update count is available, press `o` to check Skydex while the details sync. Research claims retain their source status and may be preliminary.
 
 Graphs connect samples only for published line series. Small aligned datasets include a value table when space permits. Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. On graphics-capable terminals the selected figure appears at top left beside the graph. Press `i` for full screen and `+` to zoom. Set `SKYDEX_GRAPHICS` to `iterm2`, `kitty` or `sixel` for a compatible terminal, or `off` to disable images. Skydex never converts images to text. For precise readings use the source data.
 
