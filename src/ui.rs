@@ -487,7 +487,15 @@ impl App {
                 ),
                 CY,
             );
-            if self.typing {
+            if self.browser_error {
+                put(
+                    b,
+                    tail,
+                    0,
+                    " Browser failed to open · see Sources for the link",
+                    C[3],
+                )
+            } else if self.typing {
                 put(b, tail, 0, format!(" / {}▏", self.query), C[1])
             } else {
                 put(
@@ -495,11 +503,11 @@ impl App {
                     tail,
                     0,
                     if self.view == View::Main {
-                        " / search   ↵ read   f feed   w save   m map   d red   ? keys   q quit"
+                        " / search   ↵ read   o Skydex   f feed   w save   m map   d red   ? keys   q quit"
                     } else if media::mode().is_none() {
-                        " Esc back  ↑↓ scroll  g graph  6 raw  d red  ·  Images require iTerm2 or another graphics terminal"
+                        " Esc back  o Skydex  ↑↓ scroll  g graph  6 raw  d red  ·  Images require iTerm2 or another graphics terminal"
                     } else {
-                        " Esc back  ↑↓ scroll  i image  g graph  [ ] frames  + − zoom  6 raw  d red"
+                        " Esc back  o Skydex  ↑↓ scroll  i image  g graph  [ ] frames  + − zoom  6 raw  d red"
                     },
                     DIM,
                 )
@@ -747,7 +755,7 @@ impl App {
     fn help(&mut self, b: &mut Buffer, area: Rect) {
         let r = panel(b, area, "Keyboard · Skydex Terminal", true);
         let mut body = String::new();
-        body.push_str("NAVIGATION\n  ↑↓ / j k     Move or scroll     PgUp / PgDn   Jump ten\n  Tab          Focus wire, topics, authors     Enter   Open\n  /            Search titles, IDs, authors, summaries\n  Esc          Back or clear filters     q   Back or quit\n\nRESEARCH\n  f or ← →     Cycle findings, follow-ups, corrections, press, saved, unread\n  s            Sort by time, follow-up count or name\n  w / b        Toggle bookmark / list bookmarks\n  n            Unread reports     a   Authors     c   Charts only\n  g / m        Expand measurements / sky map (RA, Dec)\n  x / t        Expand activity / change time range\n  i / g        Fullscreen image or graph     [ ]  Figures\n  + - 0        Zoom/reset     h j k l   Pan     6   Raw JSON\n  Enter        Open related report list\n\nSYSTEM\n  d            Red night mode     r   Refresh now\n  Data         skydex.org · CC BY 4.0 · reformatted\n  Times        UTC publication times. Press dates have day precision.\n  Rates        Hourly counts, newest interval at right.\n  Charts       Vertical bars show published Y errors when available.")
+        body.push_str("NAVIGATION\n  ↑↓ / j k     Move or scroll     PgUp / PgDn   Jump ten\n  Tab          Focus wire, topics, authors     Enter   Open\n  o            Open the selected Skydex page in your browser\n  /            Search titles, IDs, authors, summaries\n  Esc          Back or clear filters     q   Back or quit\n\nRESEARCH\n  f or ← →     Cycle findings, follow-ups, corrections, press, saved, unread\n  s            Sort by time, follow-up count or name\n  w / b        Toggle bookmark / list bookmarks\n  n            Unread reports     a   Authors     c   Charts only\n  g / m        Expand measurements / sky map (RA, Dec)\n  x / t        Expand activity / change time range\n  i / g        Fullscreen image or graph     [ ]  Figures\n  + - 0        Zoom/reset     h j k l   Pan     6   Raw JSON\n  Enter        Open related report list\n\nSYSTEM\n  d            Red night mode     r   Refresh now\n  Data         skydex.org · CC BY 4.0 · reformatted\n  Times        UTC publication times. Press dates have day precision.\n  Rates        Hourly counts, newest interval at right.\n  Charts       Vertical bars show published Y errors when available.")
 ;
         let body = body
             .chars()

@@ -13,6 +13,7 @@ pub enum Request {
     Stop,
 }
 pub enum Update {
+    BrowserError,
     Sync(Catalog, i64),
     Checked(i64),
     Fail(String),

@@ -66,6 +66,8 @@ struct App {
     pending: Option<Request>,
     viewer: media::Viewer,
     open_slug: Option<String>,
+    browser_url: Option<String>,
+    browser_error: bool,
     save: bool,
     focus: usize,
 }
@@ -153,6 +155,7 @@ impl App {
                     self.viewer.frame = Some((job, *frame))
                 }
             }
+            Update::BrowserError => self.browser_error = true,
             Update::Fail(msg) => self.state = msg,
             Update::Checked(t) => {
                 self.last = t;
@@ -218,7 +221,20 @@ impl App {
                 .min(self.rows.len().saturating_sub(1))
         }
     }
+    fn skydex_url(&self) -> String {
+        let report = if self.view == View::Read && self.tab == 3 {
+            self.related().get(self.scroll as usize).copied()
+        } else {
+            self.current()
+        };
+        match report {
+            Some(r) if r.link.starts_with("https://skydex.org/") => r.link.clone(),
+            Some(r) if r.kind == "Press" => "https://skydex.org/news".into(),
+            _ => "https://skydex.org/".into(),
+        }
+    }
     fn key(&mut self, k: K) -> bool {
+        self.browser_error = false;
         if self.typing {
             match k {
                 K::Char(c) => self.query.push(c),
@@ -233,6 +249,10 @@ impl App {
                 _ => {}
             }
             self.rebuild(false);
+            return false;
+        }
+        if matches!(k, K::Char('o' | 'O')) {
+            self.browser_url = Some(self.skydex_url());
             return false;
         }
         if self.view == View::Read {
@@ -450,6 +470,7 @@ fn main() -> io::Result<()> {
     let (send, recv) = std::sync::mpsc::channel();
     let (reads, read_rx) = tokio::sync::watch::channel(None);
     let (jobs, job_rx) = tokio::sync::watch::channel(None);
+    let browser_tx = send.clone();
     let media_tx = send.clone();
     std::thread::spawn(move || media::worker(read_rx, job_rx, media_tx, offline));
     std::thread::spawn(move || sync::worker(db, rx, send, offline));
@@ -479,6 +500,26 @@ fn main() -> io::Result<()> {
             while let Ok(u) = recv.try_recv() {
                 a.apply(u);
                 dirty = true
+            }
+            if let Some(url) = a.browser_url.take() {
+                let tx = browser_tx.clone();
+                std::thread::spawn(move || {
+                    use std::process::{Command, Stdio};
+                    let launcher = if cfg!(target_os = "macos") {
+                        "/usr/bin/open"
+                    } else {
+                        "xdg-open"
+                    };
+                    let result = Command::new(launcher)
+                        .arg(url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    if !result.is_ok_and(|s| s.success()) {
+                        let _ = tx.send(Update::BrowserError);
+                    }
+                });
             }
             if a.save {
                 let _ = save.send(serde_json::to_string(&a.p)?);
@@ -633,6 +674,29 @@ mod tests {
                 assert!(matches!(c.fg, Color::Rgb(_, 0, 0)) && matches!(c.bg, Color::Rgb(_, 0, 0)))
             }
         }
+    }
+    #[test]
+    fn open_selected_skydex_link() {
+        let mut a = app();
+        a.idx = a
+            .rows
+            .iter()
+            .position(|id| a.db[id].link.contains("#followup-"))
+            .unwrap();
+        let link = a.current().unwrap().link.clone();
+        a.key(K::Char('o'));
+        assert_eq!(a.browser_url.take(), Some(link.clone()));
+        a.read();
+        a.key(K::Char('o'));
+        assert_eq!(a.browser_url.take(), Some(link));
+        a.key(K::Enter);
+        let related = a.related()[0].link.clone();
+        a.key(K::Char('o'));
+        assert_eq!(a.browser_url.take(), Some(related));
+        a.typing = true;
+        a.key(K::Char('o'));
+        assert_eq!(a.query, "o");
+        assert!(a.browser_url.is_none());
     }
     #[test]
     fn find_save_and_read() {
