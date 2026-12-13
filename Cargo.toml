@@ -4,3 +4,18 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ratatui = {version="0.29",features=["unstable-rendered-line-info"]}
+crossterm = "0.28"
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+unicode-width = "0.2"
+reqwest = {version="0.12",default-features=false,features=["rustls-tls","gzip"]}
+tokio = {version="1",features=["rt","time","macros","sync"]}
+scraper = "0.24"
+rusqlite = {version="0.37",features=["bundled"]}
+chrono = "0.4"
+directories = "6"
+
+[[bin]]
+name="skydex"
+path="src/main.rs"
