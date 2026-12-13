@@ -19,3 +19,17 @@ directories = "6"
 [[bin]]
 name="skydex"
 path="src/main.rs"
+
+[dependencies.ratatui-image]
+version = "9.0.0"
+default-features = false
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = ["png","jpeg","webp"]
+
+[dependencies.resvg]
+version = "0.45"
+default-features = false
+features = ["text","system-fonts"]

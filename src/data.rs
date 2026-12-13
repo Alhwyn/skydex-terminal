@@ -116,7 +116,7 @@ pub fn seed() -> Catalog {
     out
 }
 // Decode the public page's server-rendered data without evaluating any scripts.
-fn list(page: &str, key: &str) -> Option<Vec<V>> {
+pub fn list(page: &str, key: &str) -> Option<Vec<V>> {
     let mut s = String::new();
     for part in page.split("self.__next_f.push([1,").skip(1) {
         if let Some(Ok(chunk)) = serde_json::Deserializer::from_str(part)

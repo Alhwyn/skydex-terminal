@@ -1,4 +1,6 @@
 use super::*;
+mod reader;
+mod sky;
 use ratatui::{
     buffer::Buffer,
     style::{Color, Style},
@@ -21,6 +23,7 @@ const C: [Color; 6] = [
 fn panel(b: &mut Buffer, r: Rect, s: &str, focus: bool) -> Rect {
     let c = if focus { CY } else { DIM };
     let w = Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(c)
         .title(Line::styled(format!(" {s} "), if focus { CY } else { FG }));
     let body = w.inner(r);
@@ -55,7 +58,9 @@ fn fit(s: &str, w: usize) -> String {
     out + " ".repeat(w - len).as_str()
 }
 fn axis(b: &mut Buffer, r: Rect, left: &str, right: &str, hi: &str, lo: &str) -> Rect {
-    let pad = if r.width < 55 { 5 } else { 8 };
+    let pad = (hi.width().max(lo.width()) as u16 + 1)
+        .max(5)
+        .min(r.width / 2);
     let g = Rect::new(r.x + pad, r.y, r.width - pad, r.height - 2);
     put(b, r, 0, format!("{hi:>w$}", w = pad as usize - 1), DIM);
     put(
@@ -92,187 +97,245 @@ fn dot(b: &mut Buffer, g: Rect, x: f64, y: f64, c: Color) {
     let cell = &mut b[(g.x + u / 2, g.y + v / 4)];
     let bit = [1, 2, 4, 64, 8, 16, 32, 128][(u % 2 * 4 + v % 4) as usize];
     let old = cell.symbol().chars().next().unwrap_or(' ') as u32;
-    cell.set_char(char::from_u32(0x2800 | old.saturating_sub(0x2800) | bit).unwrap_or('·'))
-        .set_fg(c);
+    cell.set_char(
+        char::from_u32(
+            0x2800
+                | if (0x2800..=0x28ff).contains(&old) {
+                    old - 0x2800
+                } else {
+                    0
+                }
+                | bit,
+        )
+        .unwrap_or('·'),
+    )
+    .set_fg(c);
 }
-// Trailing 2-hour counts with a one-hour triangular weighting on either side of the peak.
 fn activity(a: &App, b: &mut Buffer, r: Rect) {
-    let hrs = [72, 48, 24, 100][a.range] as f64;
-    let now = if a.last == 0 || a.state != "Online" {
+    let hours = [72, 48, 24, 100][a.range];
+    let end = if a.last == 0 || a.state != "Online" {
         a.db.values().map(|r| r.at).max().unwrap_or(0)
     } else {
         Utc::now().timestamp()
     };
-    let n = (r.width * 2) as usize;
-    let mut bins = vec![[0.; 6]; n];
-    for d in a.db.values().filter(|d| d.kind == "Finding") {
-        let age = (now - d.at) as f64 / 3600.;
-        let i = (1. - age / hrs) * (n - 1) as f64;
-        for (j, v) in bins
-            .iter_mut()
-            .enumerate()
-            .take(i.ceil() as usize + 1)
-            .skip((i - 2. * n as f64 / hrs) as usize)
+    let mut bins = vec![[0usize; 2]; hours];
+    for item in
+        a.db.values()
+            .filter(|x| x.kind != "Press" && (a.cat == 0 || a.cat == x.cat))
+    {
+        let age = end - item.at;
+        if age >= 0
+            && let Some(bucket) = bins.get_mut((age / 3600) as usize)
         {
-            let t = (i - j as f64) * hrs / (n - 1) as f64;
-            let w = (1. - (t - 1.).abs()).max(0.);
-            v[0] += w;
-            if d.cat > 0 {
-                v[d.cat] += w
-            }
+            bucket[usize::from(item.kind != "Finding")] += 1
         }
     }
-    let max = bins.iter().map(|v| v[0]).fold(1., f64::max).ceil();
-    let g = axis(
+    let peak = bins.iter().flatten().max().copied().unwrap_or(0).max(1);
+    let mid = r.height / 2;
+    let height = mid.min(r.height - mid - 1);
+    let label = format!(
+        " ▲ Findings {}   ▼ Follow-ups incl. corrections {}   ·   peak {peak}/h ",
+        bins.iter().map(|v| v[0]).sum::<usize>(),
+        bins.iter().map(|v| v[1]).sum::<usize>()
+    );
+    let pad = (r.width as usize).saturating_sub(label.width()) / 2;
+    put(
         b,
         r,
-        &format!("{hrs}h ago"),
-        if a.state == "Online" {
-            "now"
-        } else {
-            "last post"
-        },
-        &max.to_string(),
-        "0",
+        mid,
+        format!(
+            "{}{}{}",
+            "─".repeat(pad),
+            label,
+            "─".repeat(r.width as usize)
+        ),
+        DIM,
     );
-    for k in 0..6 {
-        if a.cat != 0 && k != a.cat {
-            continue;
-        }
-        let mut last = 0.;
-        for (i, v) in bins.iter().enumerate() {
-            let y = v[k] / max;
-            let steps = if i == 0 {
-                1
-            } else {
-                (((y - last) as f64).abs() * g.height as f64 * 4.).ceil() as usize + 1
-            };
-            for s in 1..=steps {
-                let t = s as f64 / steps as f64;
-                dot(
-                    b,
-                    g,
-                    (i as f64 - 1. + t) / (n - 1) as f64,
-                    last + (y - last) * t,
-                    C[k],
-                )
+    let palette = [
+        [0x678574, 0x88cca2, 0xd3cf70, 0xf4a459, 0xee7563],
+        [0x646492, 0x8470d1, 0xba71cd, 0xde72a3, 0xf59575],
+    ];
+    for (i, bucket) in bins.iter().rev().enumerate() {
+        let width = 2 * r.width as usize;
+        let x = i * width / hours;
+        let next = (i + 1) * width / hours;
+        for (k, &count) in bucket.iter().enumerate() {
+            let size = (count * height as usize * 4).div_ceil(peak);
+            for z in 0..size {
+                let level = z * 5 / (height as usize * 4);
+                let c = if a.p.red {
+                    C[[4, 3, 2, 0, 5][level]]
+                } else {
+                    Color::from_u32(palette[k][level])
+                };
+                let yy = if k == 0 {
+                    mid * 4 - 1 - z as u16
+                } else {
+                    (mid + 1) * 4 + z as u16
+                };
+                for xx in x..next.max(x + 1) {
+                    dot(
+                        b,
+                        r,
+                        xx as f64 / (width - 1) as f64,
+                        1. - yy as f64 / (r.height * 4 - 1) as f64,
+                        c,
+                    )
+                }
             }
-            last = y;
         }
     }
 }
 fn num(x: f64) -> String {
-    if x.abs() >= 10000. || x.abs() < 0.01 && x != 0. {
-        format!("{x:.0e}")
+    if x.abs() >= 1e5 || x.abs() < 0.001 && x != 0. {
+        format!("{x:.3e}")
     } else {
-        format!("{x:.2}")
+        format!("{x:.5}")
             .trim_end_matches('0')
             .trim_end_matches('.')
-            .into()
+            .to_string()
+    }
+}
+fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
+    let Some(series) = p["series"].as_array() else {
+        return;
+    };
+    let log = |x: f64, key: &str| if p[key] == true { x.log10() } else { x };
+    let inv = |x: f64, key: &str| num(if p[key] == true { 10f64.powf(x) } else { x });
+    let mut pts = Vec::new();
+    let (mut xmin, mut xmax, mut ymin, mut ymax) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for (i, s) in series.iter().enumerate() {
+        for pair in s["points"].as_array().into_iter().flatten() {
+            let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) else {
+                continue;
+            };
+            let error = pair[2].as_f64().filter(|v| *v >= 0.).unwrap_or(0.);
+            let (low, high) = (log(y - error, "y_log"), log(y + error, "y_log"));
+            let (x, y) = (log(x, "x_log"), log(y, "y_log"));
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            xmin = xmin.min(x);
+            xmax = xmax.max(x);
+            ymin = ymin.min(if low.is_finite() { low } else { y });
+            ymax = ymax.max(high);
+            pts.push((x, y, low, high, i));
+        }
+    }
+    if pts.is_empty() {
+        put(b, r, 0, "No valid samples", DIM);
+        return;
+    }
+    let window = |lo: f64, hi: f64, offset: i16| {
+        let pad = if hi == lo { 1. } else { (hi - lo) * 0.02 };
+        let len = hi - lo + 2. * pad;
+        let span = len / (1u32 << viewer.map_or(0, |v| v.zoom)) as f64;
+        let start = lo - pad + (len - span) * (offset + 256) as f64 / 512.;
+        (start, start + span)
+    };
+    let (l, h) = window(xmin, xmax, viewer.map_or(0, |v| v.x));
+    let inverted = p["invert_y"] == true;
+    let (lo, hi) = window(
+        ymin,
+        ymax,
+        viewer.map_or(0, |v| if inverted { v.y } else { -v.y }),
+    );
+    let norm = |v: f64| {
+        if inverted {
+            (hi - v) / (hi - lo)
+        } else {
+            (v - lo) / (hi - lo)
+        }
+    };
+    let limit = (r.height.saturating_sub(6) / 3).min(series.len() as u16);
+    let axis_label = |s: &str, key: &str| {
+        format!(
+            "{}{}",
+            clean(p[s].as_str().unwrap_or("")),
+            if p[key] == true { " · log" } else { "" }
+        )
+    };
+    let g = axis(
+        b,
+        Rect {
+            y: r.y + 1,
+            height: r.height - 1 - limit,
+            ..r
+        },
+        &format!("{}  {}", inv(l, "x_log"), axis_label("x_label", "x_log")),
+        &inv(h, "x_log"),
+        &inv(if inverted { lo } else { hi }, "y_log"),
+        &inv(if inverted { hi } else { lo }, "y_log"),
+    );
+    let errors = pts.iter().any(|v| v.2 != v.3);
+    put(
+        b,
+        r,
+        0,
+        format!(
+            "{} pts{} · {}",
+            pts.len(),
+            if errors { " ± yerr" } else { "" },
+            axis_label("y_label", "y_log")
+        ),
+        CY,
+    );
+    if g.height >= 5 {
+        let m = g.height / 2;
+        put(
+            b,
+            Rect::new(r.x, g.y + m, g.x - r.x - 1, 1),
+            0,
+            inv((lo + hi) / 2., "y_log"),
+            DIM,
+        );
+    }
+    if let Some(v) = p["y_ref"].as_f64() {
+        for i in 0..g.width / 2 {
+            dot(
+                b,
+                g,
+                2. * i as f64 / g.width as f64,
+                norm(log(v, "y_log")),
+                DIM,
+            )
+        }
+    }
+    for (x, y, low, high, i) in pts {
+        let x = (x - l) / (h - l);
+        let c = C[i % 6];
+        if low != high && low.is_finite() && high.is_finite() {
+            let (u, v) = (norm(low), norm(high));
+            let n = g.height as f64 * 4.;
+            let start = (u.min(v) * n).ceil().max(0.) as i32;
+            let end = (u.max(v) * n).floor().min(n) as i32;
+            for j in start..=end {
+                dot(b, g, x, j as f64 / n, DIM)
+            }
+        }
+        dot(b, g, x, norm(y), c)
+    }
+    for (i, s) in series.iter().take(limit as usize).enumerate() {
+        put(
+            b,
+            r,
+            r.height - limit + i as u16,
+            format!("• {}", clean(s["label"].as_str().unwrap_or("Series"))),
+            C[i % 6],
+        )
     }
 }
 fn plot(a: &App, b: &mut Buffer, r: Rect) {
     let parent = a.parent();
     if let Some(p) = parent.and_then(|x| x.plot.as_ref()).filter(|_| !a.map) {
-        let Some(series) = p["series"].as_array() else {
-            return;
-        };
-        let log = |x: f64, key: &str| if p[key] == true { x.log10() } else { x };
-        let mut pts = Vec::new();
-        for (i, s) in series.iter().enumerate() {
-            for pair in s["points"].as_array().into_iter().flatten() {
-                if let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) {
-                    let (x, y) = (log(x, "x_log"), log(y, "y_log"));
-                    if x.is_finite() && y.is_finite() {
-                        pts.push((x, y, i))
-                    }
-                }
-            }
-        }
-        if pts.is_empty() {
-            put(b, r, 0, "No measurements", DIM);
-            return;
-        }
-        let (mut l, mut h, mut lo, mut hi) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &(x, y, _) in &pts {
-            l = l.min(x);
-            h = h.max(x);
-            lo = lo.min(y);
-            hi = hi.max(y)
-        }
-        let gaia = parent.unwrap().slug == "gaia-blackout-420";
-        if gaia {
-            lo = 0.;
-            hi = 125.
-        }
-        let inverse = |x: f64, k: &str| num(if p[k] == true { 10f64.powf(x) } else { x });
-        let legend = if a.view == View::Plot {
-            (series.len() as u16).min(r.height / 3)
-        } else {
-            0
-        };
-        let g = axis(
-            b,
-            Rect {
-                y: r.y + 1,
-                height: r.height - 1 - legend,
-                ..r
-            },
-            &format!(
-                "{}  {}",
-                inverse(l, "x_log"),
-                clean(p["x_label"].as_str().unwrap_or(""))
-            ),
-            &inverse(h, "x_log"),
-            &inverse(hi, "y_log"),
-            &inverse(lo, "y_log"),
-        );
-        put(
-            b,
-            r,
-            0,
-            format!(
-                "{} pts · {}",
-                pts.len(),
-                clean(p["y_label"].as_str().unwrap_or(""))
-            ),
-            CY,
-        );
-        for (x, y, i) in pts {
-            dot(
-                b,
-                g,
-                (x - l) / (h - l).max(f64::EPSILON),
-                (y - lo) / (hi - lo).max(f64::EPSILON),
-                C[i % 6],
-            )
-        }
-        for (i, s) in series.iter().take(legend as usize).enumerate() {
-            put(
-                b,
-                r,
-                r.height - legend + i as u16,
-                clean(s["label"].as_str().unwrap_or("Series")),
-                C[i % 6],
-            );
-        }
+        graph(p, b, r, None);
     } else {
-        let g = axis(b, r, "360°  Right ascension", "0°", "+90°", "-90°");
-        for d in a.db.values().filter(|d| a.cat == 0 || d.cat == a.cat) {
-            if let Some((x, y)) = d.coords {
-                dot(b, g, 1. - x / 360., (y + 90.) / 180., C[d.cat])
-            }
-        }
-        if let Some((x, y)) = parent.and_then(|p| p.coords) {
-            let u = ((1. - x / 360.).clamp(0., 1.) * (g.width - 1) as f64) as u16;
-            let v = (((90. - y) / 180.).clamp(0., 1.) * (g.height - 1) as f64) as u16;
-            b[(g.x + u, g.y + v)].set_char('✛').set_fg(CY);
-        }
+        sky::map(a, b, r);
     }
 }
 impl App {
@@ -313,9 +376,9 @@ impl App {
                     tail,
                     0,
                     if self.view == View::Main {
-                        " / search   ↵ read   f feed   w save   g plot   d red   ? keys   q quit"
+                        " / search   ↵ read   f feed   w save   m map   d red   ? keys   q quit"
                     } else {
-                        " Esc back   ↑↓ scroll   ←→ report tabs   d red   ? help"
+                        " Esc back  ↑↓ scroll  i image  g graph  [ ] frames  + − zoom  6 raw  d red"
                     },
                     DIM,
                 )
@@ -328,15 +391,22 @@ impl App {
                     plot(self, b, r)
                 }
                 View::Activity => {
-                    let r = panel(b, area, "Findings per hour · smoothed · t range", true);
+                    let r = panel(b, area, "Publications · hourly counts · t range", true);
                     activity(self, b, r)
                 }
-                _ => self.reader(b, area),
+                View::Read => self.report(b, area),
+                View::Help => self.help(b, area),
             }
         }
         if self.p.red {
             for cell in b.content.iter_mut() {
                 let red = |c| {
+                    if c == Color::from_u32(0x565156) {
+                        return Color::Rgb(55, 0, 0);
+                    }
+                    if let Color::Rgb(_, 0, 0) = c {
+                        return c;
+                    }
                     if c == BG || c == Color::Reset {
                         Color::Rgb(0, 0, 0)
                     } else if c == CY {
@@ -355,13 +425,11 @@ impl App {
         }
     }
     fn plot_title(&self) -> String {
-        let x = self.parent();
-        let chart = !self.map && x.is_some_and(|d| d.plot.is_some());
-        format!(
-            "{} · {}",
-            if chart { "Measurements" } else { "Sky map" },
-            x.map_or("", |d| &d.title)
-        )
+        if let Some(p) = self.parent().filter(|p| !self.map && p.plot.is_some()) {
+            format!("Measurements · {}", p.title)
+        } else {
+            sky::title(self)
+        }
     }
     fn dashboard(&mut self, b: &mut Buffer, r: Rect) {
         let (w, h) = (r.width, r.height);
@@ -393,13 +461,10 @@ impl App {
         self.rect[0] = panel(
             b,
             boxes[0],
-            &format!(
-                "Findings / h · {}h · smoothed",
-                [72, 48, 24, 100][self.range]
-            ),
+            &format!("{} · m expand", sky::title(self)),
             false,
         );
-        activity(self, b, self.rect[0]);
+        sky::map(self, b, self.rect[0]);
         let legend = panel(b, boxes[1], "Index", self.focus == 1);
         self.rect[1] = legend;
         let l = legend.width as usize - 5;
@@ -426,9 +491,17 @@ impl App {
             let n = self.db.values().filter(|r| r.kind == *k).count();
             put(b, legend, i as u16 + 8, format!("{k:<l$}{n:>5}"), DIM)
         }
-        let sel = panel(b, boxes[2], &self.plot_title(), false);
+        let chart = self.parent().is_some_and(|p| p.plot.is_some());
+        let title = if chart {
+            self.plot_title()
+        } else {
+            "Nearest findings · angular separation".into()
+        };
+        let sel = panel(b, boxes[2], &title, false);
         self.rect[2] = sel;
-        if sel.height >= 5 {
+        if !chart {
+            sky::nearby(self, b, sel)
+        } else if sel.height >= 5 {
             plot(self, b, sel)
         } else {
             put(b, sel, 0, "g  expand plot", CY)
@@ -550,112 +623,11 @@ impl App {
             }
         }
     }
-    fn reader(&mut self, b: &mut Buffer, area: Rect) {
-        let help = self.view == View::Help;
-        let r = panel(
-            b,
-            area,
-            if help {
-                "Keyboard · Skydex Terminal"
-            } else {
-                ["1 Overview", "2 Evidence", "3 Follow-ups", "4 Sources"][self.tab]
-            },
-            true,
-        );
+    fn help(&mut self, b: &mut Buffer, area: Rect) {
+        let r = panel(b, area, "Keyboard · Skydex Terminal", true);
         let mut body = String::new();
-        if help {
-            body.push_str("NAVIGATION\n  ↑↓ / j k     Move or scroll     PgUp / PgDn   Jump ten\n  Tab          Focus wire, topics, authors     Enter   Open\n  /            Search titles, IDs, authors, summaries\n  Esc          Back or clear filters     q   Back or quit\n\nRESEARCH\n  f or ← →     Cycle findings, follow-ups, corrections, press, saved, unread\n  s            Sort by time, follow-up count or name\n  w / b        Toggle bookmark / list bookmarks\n  n            Unread reports     a   Authors     c   Charts only\n  g / m        Expand measurements / sky map (RA, Dec)\n  x / t        Expand activity / change time range\n  ← →          Switch tabs inside a report\n\nSYSTEM\n  d            Red night mode     r   Refresh now\n  Data         skydex.org · CC BY 4.0 · reformatted\n  Times        UTC publication times. Press dates have day precision.\n  Rates        Triangular average over the previous two hours.\n  Charts       Published central values without error bars.")
-        } else if let Some(d) = self.current() {
-            body = format!(
-                "{}\n{} · {} · {} UTC\n\n{}\n\n",
-                d.title,
-                d.kind,
-                d.by,
-                date(d.at, "%Y-%m-%d %H:%M"),
-                d.desc
-            );
-            let p = self.parent().unwrap();
-            if d.id != p.id {
-                body += &format!("On {}\n", p.title)
-            }
-            let v = self
-                .detail
-                .as_ref()
-                .filter(|(s, _)| s == &p.slug)
-                .map(|(_, v)| v);
-            if self.tab == 2 {
-                let mut follow: Vec<_> = self
-                    .db
-                    .values()
-                    .filter(|f| f.slug == p.slug && f.id != p.id && !p.slug.is_empty())
-                    .collect();
-                follow.sort_by_key(|f| std::cmp::Reverse(f.at));
-                if follow.is_empty() {
-                    body += "No indexed follow-ups."
-                }
-                for f in follow {
-                    body += &format!(
-                        "{} · {} · {}\n{}\n{}\n\n",
-                        date(f.at, "%F"),
-                        f.kind,
-                        f.by,
-                        f.title,
-                        f.desc
-                    )
-                }
-            } else if self.tab == 3 {
-                body += &format!(
-                    "{}\n\nSkydex · CC BY 4.0 · reformatted\nhttps://creativecommons.org/licenses/by/4.0/",
-                    d.link
-                );
-                if !p.slug.is_empty() {
-                    body += &format!("\nhttps://skydex.org/{}.json", p.slug)
-                }
-            } else if p.slug.is_empty() {
-                body += &d.link
-            } else {
-                if self.tab == 0 {
-                    if let Some((ra, dec)) = p.coords {
-                        body += &format!("RA {ra:.6}°   Dec {dec:+.6}°\n")
-                    }
-                    body += &format!("{} follow-ups\n\n", p.count)
-                }
-                match v {
-                    None => body += "Loading details…",
-                    Some(Value::Null) => body += "Full details unavailable offline.",
-                    Some(v) => {
-                        if self.tab == 0 {
-                            for key in ["status", "survey", "claim", "known_check"] {
-                                if let Some(s) = v[key].as_str() {
-                                    body += &format!("{key}  {s}\n\n")
-                                }
-                            }
-                            for line in v["ledger"].as_array().into_iter().flatten() {
-                                body += &format!(
-                                    "{}  {}\n",
-                                    line["key"].as_str().unwrap_or(""),
-                                    line["value"].as_str().unwrap_or("")
-                                )
-                            }
-                        } else {
-                            let source = v["followups"]
-                                .as_array()
-                                .and_then(|a| a.iter().find(|x| x["links"]["web"] == d.link))
-                                .unwrap_or(v);
-                            for section in source["sections"].as_array().into_iter().flatten() {
-                                body += &format!("{}\n", section["heading"].as_str().unwrap_or(""));
-                                for t in section["lines"].as_array().into_iter().flatten() {
-                                    body += t.as_str().unwrap_or("");
-                                    body += "\n"
-                                }
-                                body += "\n"
-                            }
-                            body += &d.link
-                        }
-                    }
-                }
-            }
-        }
+        body.push_str("NAVIGATION\n  ↑↓ / j k     Move or scroll     PgUp / PgDn   Jump ten\n  Tab          Focus wire, topics, authors     Enter   Open\n  /            Search titles, IDs, authors, summaries\n  Esc          Back or clear filters     q   Back or quit\n\nRESEARCH\n  f or ← →     Cycle findings, follow-ups, corrections, press, saved, unread\n  s            Sort by time, follow-up count or name\n  w / b        Toggle bookmark / list bookmarks\n  n            Unread reports     a   Authors     c   Charts only\n  g / m        Expand measurements / sky map (RA, Dec)\n  x / t        Expand activity / change time range\n  i / g        Fullscreen image or graph     [ ]  Figures\n  + - 0        Zoom/reset     h j k l   Pan     6   Raw JSON\n  Enter        Open related report list\n\nSYSTEM\n  d            Red night mode     r   Refresh now\n  Data         skydex.org · CC BY 4.0 · reformatted\n  Times        UTC publication times. Press dates have day precision.\n  Rates        Hourly counts, newest interval at right.\n  Charts       Vertical bars show published Y errors when available.")
+;
         let body = body
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')

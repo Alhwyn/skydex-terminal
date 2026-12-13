@@ -1,4 +1,5 @@
 mod data;
+mod media;
 mod sync;
 mod ui;
 use chrono::{DateTime, Utc};
@@ -63,6 +64,8 @@ struct App {
     rect: [Rect; 6],
     detail: Option<(String, Value)>,
     pending: Option<Request>,
+    viewer: media::Viewer,
+    open_slug: Option<String>,
     save: bool,
     focus: usize,
 }
@@ -145,6 +148,11 @@ impl App {
     }
     fn apply(&mut self, u: Update) {
         match u {
+            Update::Frame(job, frame) => {
+                if self.viewer.last.as_ref() == Some(&job) {
+                    self.viewer.frame = Some((job, *frame))
+                }
+            }
             Update::Fail(msg) => self.state = msg,
             Update::Checked(t) => {
                 self.last = t;
@@ -173,15 +181,22 @@ impl App {
             let r = &self.db[id];
             self.p.unread.remove(id);
             self.save = true;
+            self.viewer = Default::default();
             self.view = View::Read;
             self.scroll = 0;
             self.tab = 0;
             if !r.slug.is_empty() {
-                self.pending = Some(Request::Read(r.slug.clone()));
+                self.open_slug = Some(r.slug.clone());
             }
         }
     }
     fn shift(&mut self, delta: isize) {
+        if self.view == View::Read && self.tab == 3 {
+            self.scroll = (self.scroll as usize)
+                .saturating_add_signed(delta)
+                .min(self.related().len().saturating_sub(1)) as u16;
+            return;
+        }
         if self.view == View::Read || self.view == View::Help {
             self.scroll = (self.scroll as usize)
                 .saturating_add_signed(delta)
@@ -219,6 +234,42 @@ impl App {
             }
             self.rebuild(false);
             return false;
+        }
+        if self.view == View::Read {
+            if (matches!(k, K::Char('i' | 'I' | 'g' | 'G' | '[' | ']'))
+                || self.viewer.full
+                || self.viewer.graph)
+                && self.viewer.action(k)
+            {
+                return false;
+            }
+            if self.tab != 0 && matches!(k, K::Esc | K::Char('q')) {
+                self.tab = 0;
+                self.scroll = 0;
+                return false;
+            }
+            if matches!(k, K::Char('6' | '1')) {
+                self.tab = if k == K::Char('6') && self.tab != 5 {
+                    5
+                } else {
+                    0
+                };
+                self.scroll = 0;
+                return false;
+            }
+            if k == K::Enter {
+                if self.tab == 3 {
+                    self.open_related()
+                } else if !self.related().is_empty() {
+                    self.tab = 3;
+                    self.scroll = 0
+                }
+                return false;
+            }
+            if matches!(k, K::Left | K::Right) {
+                self.viewer.action(k);
+                return false;
+            }
         }
         if matches!(k, K::Char('q') | K::Esc) {
             if self.view != View::Main {
@@ -268,16 +319,6 @@ impl App {
                 self.focus = 0
             }
             K::Char('t') => self.range = (self.range + 1) % 4,
-            K::Tab | K::Right | K::Left | K::BackTab if self.view == View::Read => {
-                self.tab = (self.tab
-                    + if matches!(k, K::Left | K::BackTab) {
-                        3
-                    } else {
-                        1
-                    })
-                    % 4;
-                self.scroll = 0
-            }
             _ if self.view != View::Main => {}
             K::Tab | K::BackTab => self.focus = (self.focus + if k == K::Tab { 1 } else { 2 }) % 3,
             K::Char('a') => self.focus = if self.focus == 2 { 0 } else { 2 },
@@ -336,12 +377,20 @@ impl App {
                 };
                 let y = (m.row - self.rect[i].y) as usize;
                 match i {
-                    0 => self.view = View::Activity,
+                    0 => {
+                        self.focus = 0;
+                        self.map = true;
+                        self.view = View::Plot
+                    }
                     1 if (1..=6).contains(&y) => {
                         self.cat = y - 1;
                         self.rebuild(false)
                     }
-                    2 => self.view = View::Plot,
+                    2 if self.parent().is_none_or(|p| p.plot.is_none()) => self.select_neighbor(y),
+                    2 => {
+                        self.map = false;
+                        self.view = View::Plot
+                    }
                     3 => self.read(),
                     4 if y > 0 => {
                         self.focus = 0;
@@ -399,6 +448,10 @@ fn main() -> io::Result<()> {
     a.rebuild(false);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (send, recv) = std::sync::mpsc::channel();
+    let (reads, read_rx) = tokio::sync::watch::channel(None);
+    let (jobs, job_rx) = tokio::sync::watch::channel(None);
+    let media_tx = send.clone();
+    std::thread::spawn(move || media::worker(read_rx, job_rx, media_tx, offline));
     std::thread::spawn(move || sync::worker(db, rx, send, offline));
     let (save, writes) = std::sync::mpsc::channel::<String>();
     let writer = std::thread::spawn(move || {
@@ -434,12 +487,28 @@ fn main() -> io::Result<()> {
                 let _ = tx.send(r);
             }
             if dirty || last.elapsed() >= Duration::from_secs(1) {
+                if a.view != View::Read {
+                    a.open_slug = None;
+                }
+                reads.send_if_modified(|s| {
+                    if *s != a.open_slug {
+                        *s = a.open_slug.clone();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                a.viewer.request = None;
                 terminal.draw(|f| {
                     a.draw(f.buffer_mut());
                     if indexed {
                         ui::indexed_colors(f.buffer_mut());
                     }
                 })?;
+                if a.viewer.request != a.viewer.last {
+                    a.viewer.last = a.viewer.request.take();
+                    let _ = jobs.send(a.viewer.last.clone());
+                }
                 dirty = false;
                 last = Instant::now()
             }
@@ -564,5 +633,43 @@ mod tests {
         assert_eq!(sync::load(&db).len(), 1086);
         assert!(index("not html").is_none());
         assert!(news("oops", &Catalog::new()).is_none());
+    }
+
+    #[test]
+    fn sky_and_integrated_reader() {
+        let mut a = app();
+        a.key(K::Char('c'));
+        let key = a.rows[0].clone();
+        a.db.get_mut(&key).unwrap().coords = None;
+        let mut missing = Buffer::empty(Rect::new(0, 0, 120, 40));
+        a.draw(&mut missing);
+        assert!(!missing.content.iter().any(|c| c.symbol() == "✛"));
+        a.idx = a
+            .rows
+            .iter()
+            .position(|id| a.db[id].coords.is_some())
+            .unwrap();
+        for (w, h) in [(64, 20), (80, 24), (124, 36), (271, 70)] {
+            let mut b = Buffer::empty(Rect::new(0, 0, w, h));
+            a.draw(&mut b);
+            assert!(b.content.iter().any(|c| c.symbol() == "✛"));
+            assert!(a.viewer.request.is_none());
+            a.read();
+            let slug = a.parent().unwrap().slug.clone();
+            a.apply(Update::Detail(
+                slug,
+                serde_json::json!({"_viewer":{"ra":12,"dec":20,"fovArcsec":60}}),
+            ));
+            a.draw(&mut b);
+            assert!(a.viewer.request.is_some());
+            a.key(K::Right);
+            assert_eq!(a.tab, 0);
+            for key in ['i', '+', 'g', '+', 'g', '6', '6'] {
+                a.key(K::Char(key));
+                a.draw(&mut b);
+            }
+            a.key(K::Esc);
+            a.viewer.request = None;
+        }
     }
 }

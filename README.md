@@ -23,7 +23,7 @@ For development use `cargo run --release -- --red`. Allow at least 64 × 20 cell
 | ↑ ↓ or j k, PgUp PgDn, Home End | Navigate or scroll |
 | Tab | Focus reports, topics or authors |
 | Enter | Open a report or apply a selection |
-| ← → | Switch feed filter or reader tab |
+| ← → | Switch feed filter or browse report figures |
 | / | Search current results by object, ID, text or contributor |
 | f | Cycle all reports, findings, follow-ups, corrections, press, saved and unread |
 | s | Sort by time, follow-up count or title |
@@ -31,17 +31,32 @@ For development use `cargo run --release -- --red`. Allow at least 64 × 20 cell
 | n | Show unread reports |
 | a | Select an author credit, then Enter filters the wire |
 | c / g / m | Filter to charted findings / expand graph / view sky map |
-| x / t | Expand activity / change time window |
+| x / t | Open publication counts / change time window |
+| i / g in a report | Expand the image / graph |
+| [ ] | Previous / next figure |
+| + − / 0 | Zoom / reset expanded image or measurements |
+| h j k l | Pan a zoomed view |
+| 6 | Toggle JSON |
 | r / d | Request refresh / switch between red and standard |
 | ? / Esc / q | Help / back or reset filters / back or quit |
 
-Click a report to select it and click again to read it. Scroll with the mouse wheel. The four reader tabs contain overview, evidence, related updates and sources. Arrow keys switch tabs. Research claims retain their source status and may be preliminary.
+## Reading the sky map
+
+The dashboard plots catalog positions in equatorial coordinates. North is up and right ascension increases to the left. Colors match the topic index. The map follows the topic filter and marks the selected finding or a follow-up’s parent with ✛. Findings without valid coordinates have no marker. Several objects can share a terminal cell. These are published positions, not current ephemerides or local visibility predictions.
+
+When a plot is unavailable, the nearest findings panel ranks other catalog entries by great-circle angular separation in degrees. This does not establish physical proximity. Click a neighbor to select it. Selecting a neighbor outside your filter resets the filter.
+
+## Reading a report
+
+Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
+
+Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. Apple Terminal and tmux use colored half-block previews. Set `SKYDEX_GRAPHICS=blocks`, `kitty`, `iterm2` or `sixel` to override detection. For precise readings use the source data.
 
 ## Data and privacy
 
 The first frame uses SQLite or a bundled snapshot. A worker checks the public [index](https://skydex.org/) and [news page](https://skydex.org/news) every 60 seconds using conditional HTTP requests. Newly indexed IDs become unread. Reading clears the marker. Existing selections stay anchored, so use Home for the newest result. Changes to the upstream page format can interrupt updates. Failed requests keep the last usable snapshot and retry with backoff.
 
-Full details are fetched on demand from each finding's JSON URL and cached locally. On a first offline run only bundled summaries and measurements are available. Search, saved items and theme preferences are local. Requests for details reveal the requested public finding to Skydex. Set SKYDEX_HOME to override the default per-user application data directory.
+Opening a report requests the Skydex JSON and page. The current figure loads on demand from Skydex or the public Skydex repository on raw.githubusercontent.com. These services can see the requested resource. Figure downloads are capped at 12 MiB each with a 256 MiB local cache. On a first offline run only bundled summaries and measurements are available. Search, saved items and theme preferences are local. Requests for details reveal the requested public finding to Skydex. Set SKYDEX_HOME to override the default per-user application data directory.
 
 The top traces measure findings per hour using a two-hour triangular smoothing window. All times are UTC. Press items are dated to the day. Measurements plot central values without error bars, with logarithmic axes where specified by the source. Records without bundled or index chart series use a map of published coordinates, with the selected position marked when available. Author totals group identical contributor credit strings, including team credits.
 
