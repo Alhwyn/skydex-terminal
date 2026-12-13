@@ -1,4 +1,5 @@
 use super::*;
+mod table;
 use ratatui::text::Span;
 use ratatui_image::Image;
 type Lines = Vec<Line<'static>>;
@@ -283,12 +284,19 @@ impl App {
                 value(&mut summary, x["key"].as_str().unwrap_or(""), &x["value"])
             }
         }
+        let count = if area.width >= 166 {
+            3
+        } else if area.width >= 99 {
+            2
+        } else {
+            1
+        };
+        let evidence_width = usize::from((area.width / count).saturating_sub(4).min(90));
         for x in source["evidence"].as_array().into_iter().flatten() {
-            field(
-                &mut evidence,
-                x["label"].as_str().unwrap_or("Evidence"),
-                &x["value"],
-            )
+            if let Some(text) = x["value"].as_str().filter(|s| !s.is_empty()) {
+                heading(&mut evidence, x["label"].as_str().unwrap_or("Evidence"));
+                table::append(&mut evidence, text, evidence_width);
+            }
         }
         for s in source["sections"].as_array().into_iter().flatten() {
             heading(&mut evidence, s["heading"].as_str().unwrap_or("Evidence"));
@@ -298,7 +306,7 @@ impl App {
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                evidence.push(Line::from(clean(text)))
+                table::append(&mut evidence, text, evidence_width)
             }
         }
         if evidence.is_empty() {
@@ -354,11 +362,10 @@ impl App {
         } else {
             (area.height * 43 / 100).max(9).min(area.height - 9)
         };
-        let defer_image = media::text_mode() && graph_data.is_some() && !assets.is_empty();
-        let left = if assets.is_empty() || defer_image {
+        let left = if assets.is_empty() {
             0
         } else if graph_data.is_some() {
-            area.width * 36 / 100
+            area.width * 40 / 100
         } else {
             area.width / 2
         };
@@ -371,13 +378,6 @@ impl App {
             y: visuals.bottom(),
             height: area.height - 3 - height,
             ..area
-        };
-        let count = if area.width >= 166 {
-            3
-        } else if area.width >= 99 {
-            2
-        } else {
-            1
         };
         let columns = match count {
             3 => vec![
@@ -420,11 +420,7 @@ impl App {
                     width: area.width - left,
                     ..visuals
                 },
-                &if defer_image {
-                    format!("{graph_title} · i view figure · {} available", assets.len())
-                } else {
-                    graph_title.to_owned()
-                },
+                graph_title,
                 false,
             );
             if let Some(q) = graph_data {

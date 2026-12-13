@@ -643,7 +643,12 @@ mod tests {
         a.db.get_mut(&key).unwrap().coords = None;
         let mut missing = Buffer::empty(Rect::new(0, 0, 120, 40));
         a.draw(&mut missing);
-        assert!(!missing.content.iter().any(|c| c.symbol() == "╋"));
+        assert!(
+            !missing
+                .content
+                .iter()
+                .any(|c| c.symbol() == "+" && c.fg == ui::CY)
+        );
         a.idx = a
             .rows
             .iter()
@@ -652,7 +657,11 @@ mod tests {
         for (w, h) in [(64, 20), (80, 24), (124, 36), (271, 70)] {
             let mut b = Buffer::empty(Rect::new(0, 0, w, h));
             a.draw(&mut b);
-            assert!(b.content.iter().any(|c| c.symbol() == "╋"));
+            assert!(
+                b.content
+                    .iter()
+                    .any(|c| c.symbol() == "+" && c.fg == ui::CY)
+            );
             assert!(a.viewer.request.is_none());
             a.read();
             let slug = a.parent().unwrap().slug.clone();
@@ -661,7 +670,8 @@ mod tests {
                 serde_json::json!({"_viewer":{"ra":12,"dec":20,"fovArcsec":60}}),
             ));
             a.draw(&mut b);
-            assert_eq!(a.viewer.request.is_some(), !media::text_mode());
+            let preview = a.viewer.request.as_ref().unwrap().dimensions;
+            assert!(preview.width > 0 && preview.width < w / 2);
             a.key(K::Char('i'));
             a.draw(&mut b);
             assert!(a.viewer.request.is_some());

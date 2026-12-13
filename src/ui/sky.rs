@@ -51,7 +51,7 @@ pub(super) fn map(a: &App, b: &mut Buffer, r: Rect) {
         let (x, y) = project(pos);
         let u = g.x + (x * f64::from(2 * g.width - 1)).round() as u16 / 2;
         let v = g.y + ((1. - y) * f64::from(4 * g.height - 1)).round() as u16 / 4;
-        b[(u, v)].set_char('╋').set_fg(CY);
+        b[(u, v)].set_char('+').set_fg(CY);
     }
 }
 
@@ -128,8 +128,16 @@ mod tests {
         let mut b = Buffer::empty(r);
         b.set_style(r, Style::default().bg(BG));
         map(&a, &mut b, r);
-        let cross = b.content.iter().find(|c| c.symbol() == "╋").unwrap();
-        assert_eq!((cross.fg, cross.bg), (CY, BG));
+        assert_eq!(b[(42, 6)].symbol(), "+");
+        assert_eq!(b[(42, 6)].bg, BG);
+        assert_eq!(b.content.iter().filter(|c| c.fg == CY).count(), 1);
+        for (ra, dec, x, y) in [(360., 90., 5, 0), (0., -90., 79, 12)] {
+            a.db.get_mut("a").unwrap().coords = Some((ra, dec));
+            let mut b = Buffer::empty(r);
+            map(&a, &mut b, r);
+            assert_eq!(b[(x, y)].symbol(), "+");
+            assert_eq!(b[(4, y)].symbol(), "│");
+        }
     }
     #[test]
     fn celestial_coordinates() {
