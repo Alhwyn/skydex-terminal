@@ -38,6 +38,7 @@ For a dedicated window, create a [Skydex profile](https://iterm2.com/documentati
 | ↑ ↓ or j k, PgUp PgDn, Home End | Navigate or scroll |
 | Tab | Focus reports, topics or authors |
 | Enter | Open a report or apply a selection |
+| o | Open the selected Skydex page in your default browser, including the exact follow-up or correction. Press items open the Skydex news page. |
 | ← → | Switch feed filter or browse report figures |
 | / | Search current results by object, ID, text or contributor |
 | f | Cycle all reports, findings, follow-ups, corrections, press, saved and unread |
