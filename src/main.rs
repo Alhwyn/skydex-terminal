@@ -439,11 +439,13 @@ impl App {
 }
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args
-        .iter()
-        .any(|x| !matches!(x.as_str(), "--red" | "--offline" | "--normal"))
-    {
-        println!("skydex [--red | --normal] [--offline]   ? for controls");
+    if args.iter().any(|x| {
+        !matches!(
+            x.as_str(),
+            "--red" | "--offline" | "--normal" | "--no-intro"
+        )
+    }) {
+        println!("skydex [--red | --normal] [--offline] [--no-intro]   ? for controls");
         return Ok(());
     }
     let db = sync::db();
@@ -459,8 +461,8 @@ fn main() -> io::Result<()> {
             .unwrap_or_default(),
         ..Default::default()
     };
-    for arg in args {
-        if arg != "--offline" {
+    for arg in &args {
+        if matches!(arg.as_str(), "--red" | "--normal") {
             a.p.red = arg == "--red";
             a.save = true
         }
@@ -494,6 +496,8 @@ fn main() -> io::Result<()> {
     let res = (|| -> io::Result<()> {
         crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
         let mut last = Instant::now();
+        let mut intro = (!args.iter().any(|arg| arg == "--no-intro")).then(Instant::now);
+        let mut next = Duration::ZERO;
         let mut dirty = true;
         let mut shown = None;
         'run: loop {
@@ -528,7 +532,22 @@ fn main() -> io::Result<()> {
             if let Some(r) = a.pending.take() {
                 let _ = tx.send(r);
             }
-            if dirty || last.elapsed() >= Duration::from_secs(1) {
+            if intro.is_some_and(|start| start.elapsed() >= ui::intro::DURATION) {
+                intro = None;
+                dirty = true;
+            }
+            if let Some(start) = intro {
+                let elapsed = start.elapsed();
+                if elapsed >= next {
+                    terminal.draw(|f| {
+                        ui::intro::draw(&mut a, f.buffer_mut(), elapsed);
+                        if indexed {
+                            ui::indexed_colors(f.buffer_mut())
+                        }
+                    })?;
+                    next = ui::intro::next_frame(start.elapsed());
+                }
+            } else if dirty || last.elapsed() >= Duration::from_secs(1) {
                 if a.view != View::Read {
                     a.open_slug = None;
                 }
@@ -564,8 +583,11 @@ fn main() -> io::Result<()> {
                     || a.viewer.last.as_ref().is_some_and(|job| {
                         a.viewer.frame.as_ref().is_none_or(|(key, _)| job != key)
                     }));
-            let timeout = if waiting { 10 } else { 100 };
-            if !event::poll(Duration::from_millis(timeout))? {
+            let timeout = match intro {
+                Some(start) => next.saturating_sub(start.elapsed()),
+                None => Duration::from_millis(if waiting { 10 } else { 100 }),
+            };
+            if !event::poll(timeout)? {
                 continue;
             }
             // Collapse queued scroll and resize bursts into a single frame.
@@ -573,14 +595,16 @@ fn main() -> io::Result<()> {
                 match event::read()? {
                     Event::Key(k) if k.kind != event::KeyEventKind::Release => {
                         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == K::Char('c')
-                            || a.key(k.code)
+                            || (intro.take().is_none() && a.key(k.code))
                         {
                             break 'run;
                         }
                         dirty = true;
                     }
                     Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved) => {
-                        a.mouse(m);
+                        if intro.take().is_none() {
+                            a.mouse(m);
+                        }
                         dirty = true;
                     }
                     Event::Resize(..) => {
