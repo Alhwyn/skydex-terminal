@@ -12,7 +12,10 @@ skydex
 skydex --red
 skydex --normal
 skydex --offline
+skydex --no-intro
 ```
+
+The 1.2-second Milky Way intro plays once while the feed loads. Press any key to skip it. The skip key is consumed, and Ctrl+C exits. Use `--no-intro` to start directly on the dashboard. The animated stars are decorative and independent of the catalog map.
 
 For development use `cargo run --release -- --red`. Allow at least 64 × 20 cells. A window around 120 × 40 or larger shows more rows and the author list. Use a font with Braille coverage. The red palette only changes this application. Terminal window chrome, notifications and your shell remain outside its control. The app uses explicit colors for selection and night mode even with NO_COLOR set.
 
