@@ -1,4 +1,5 @@
 use super::*;
+mod chart;
 mod reader;
 mod sky;
 use ratatui::{
@@ -209,17 +210,26 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
         f64::INFINITY,
         f64::NEG_INFINITY,
     );
+    let mut segments = Vec::new();
     for (i, s) in series.iter().enumerate() {
+        let connect = chart::connected(s, p);
+        let mut last = None;
         for pair in s["points"].as_array().into_iter().flatten() {
             let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) else {
+                last = None;
                 continue;
             };
             let error = pair[2].as_f64().filter(|v| *v >= 0.).unwrap_or(0.);
             let (low, high) = (log(y - error, "y_log"), log(y + error, "y_log"));
             let (x, y) = (log(x, "x_log"), log(y, "y_log"));
             if !x.is_finite() || !y.is_finite() {
+                last = None;
                 continue;
             }
+            if connect && let Some(prev) = last {
+                segments.push((prev, (x, y), i))
+            }
+            last = Some((x, y));
             xmin = xmin.min(x);
             xmax = xmax.max(x);
             ymin = ymin.min(if low.is_finite() { low } else { y });
@@ -240,11 +250,31 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
     };
     let (l, h) = window(xmin, xmax, viewer.map_or(0, |v| v.x));
     let inverted = p["invert_y"] == true;
-    let (lo, hi) = window(
+    let (mut lo, mut hi) = window(
         ymin,
         ymax,
         viewer.map_or(0, |v| if inverted { v.y } else { -v.y }),
     );
+    // Round the overview outwards to 1, 2 or 5 times a power of ten.
+    // Keep zoom windows exact so panning and the logarithmic transform agree.
+    let mut intervals = 2;
+    if r.height >= 15 && viewer.is_none_or(|v| v.zoom == 0) && p["y_log"] != true && ymax > ymin {
+        let raw = (hi - lo) / 6.;
+        let unit = 10f64.powf(raw.log10().floor());
+        if let Some(step) = [1., 2., 5., 10.]
+            .into_iter()
+            .map(|k| k * unit)
+            .find(|v| *v >= raw && v.is_finite() && *v > 0.)
+        {
+            let bottom = (lo / step).floor();
+            let top = (hi / step).ceil();
+            if (2.0..=9.0).contains(&(top - bottom)) {
+                lo = bottom * step;
+                hi = top * step;
+                intervals = (top - bottom) as u16;
+            }
+        }
+    }
     let norm = |v: f64| {
         if inverted {
             (hi - v) / (hi - lo)
@@ -252,7 +282,15 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
             (v - lo) / (hi - lo)
         }
     };
-    let limit = (r.height.saturating_sub(6) / 3).min(series.len() as u16);
+    let table = if viewer.is_none_or(|v| v.zoom == 0) && p["x_log"] != true && p["y_log"] != true {
+        chart::comparison(series, r)
+    } else {
+        None
+    };
+    let limit = table.as_ref().map_or_else(
+        || (r.height.saturating_sub(6) / 3).min(series.len() as u16),
+        |rows| rows.len() as u16,
+    );
     let axis_label = |s: &str, key: &str| {
         format!(
             "{}{}",
@@ -260,6 +298,7 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
             if p[key] == true { " · log" } else { "" }
         )
     };
+    let sparse = pts.len() <= usize::from(r.width / 3) && r.height >= 10;
     let g = axis(
         b,
         Rect {
@@ -272,43 +311,97 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
         &inv(if inverted { lo } else { hi }, "y_log"),
         &inv(if inverted { hi } else { lo }, "y_log"),
     );
+    let mut show_x_label = false;
+    if sparse {
+        let mut ticks = pts.iter().map(|pt| pt.0).collect::<Vec<_>>();
+        ticks.sort_by(f64::total_cmp);
+        ticks.dedup();
+        let mut next = g.x;
+        let mut labels = Vec::new();
+        for x in ticks {
+            if x < l || x > h {
+                continue;
+            }
+            let col = g.x + ((x - l) / (h - l) * f64::from(g.width - 1)).round() as u16;
+            let value = inv(x, "x_log");
+            let start = col.saturating_sub(value.len() as u16 / 2);
+            if start < next || start + value.len() as u16 > g.right() {
+                labels.clear();
+                break;
+            }
+            next = start + value.len() as u16 + 2;
+            labels.push((start, col, value));
+        }
+        if labels.len() >= 2 && r.width > axis_label("x_label", "x_log").width() as u16 + 40 {
+            show_x_label = true;
+            put(b, r, g.height + 2, " ".repeat(r.width as usize), DIM);
+            for (start, col, value) in labels {
+                b[(col, g.bottom())].set_char('┬').set_fg(DIM);
+                b.set_string(start, g.bottom() + 1, value, FG);
+            }
+        }
+    }
     let errors = pts.iter().any(|v| v.2 != v.3);
-    put(
-        b,
-        r,
-        0,
-        format!(
-            "{} pts{} · {}",
-            pts.len(),
-            if errors { " ± yerr" } else { "" },
-            axis_label("y_label", "y_log")
-        ),
-        CY,
+    let mut label = format!(
+        "{} pts{} · {}",
+        pts.len(),
+        if errors { " ± yerr" } else { "" },
+        axis_label("y_label", "y_log")
     );
+    let xlab = axis_label("x_label", "x_log");
+    if show_x_label {
+        label.push_str(&format!("   /   {xlab}"))
+    }
+    if let Some(v) = p["y_ref"].as_f64() {
+        label.push_str(&format!("   ·   ref {}", num(v)))
+    }
+    put(b, r, 0, label, CY);
     if g.height >= 5 {
-        let m = g.height / 2;
-        put(
-            b,
-            Rect::new(r.x, g.y + m, g.x - r.x - 1, 1),
-            0,
-            inv((lo + hi) / 2., "y_log"),
-            DIM,
-        );
+        if intervals * 2 > g.height {
+            intervals = 2
+        }
+        for k in 1..intervals {
+            let fraction = f64::from(k) / f64::from(intervals);
+            let value = lo + fraction * (hi - lo);
+            let m = ((1. - norm(value)) * f64::from(4 * g.height - 1)).round() as u16 / 4;
+            let value = if value.abs() < (hi - lo) * 1e-12 {
+                0.
+            } else {
+                value
+            };
+            let tick = inv(value, "y_log");
+            let pad = g.x - r.x - 1;
+            if tick.width() <= pad as usize {
+                put(
+                    b,
+                    Rect::new(r.x, g.y + m, pad, 1),
+                    0,
+                    format!("{tick:>width$}", width = pad as usize),
+                    DIM,
+                );
+                b[(g.x - 1, g.y + m)].set_char('┤').set_fg(DIM);
+            }
+        }
     }
     if let Some(v) = p["y_ref"].as_f64() {
         for i in 0..g.width / 2 {
             dot(
                 b,
                 g,
-                2. * i as f64 / g.width as f64,
+                4. * i as f64 / f64::from(2 * g.width - 1),
                 norm(log(v, "y_log")),
                 DIM,
             )
         }
     }
+    let scale = |(x, y): (f64, f64)| ((x - l) / (h - l), norm(y));
+    for (a, z, i) in segments {
+        chart::segment(b, g, scale(a), scale(z), chart::COLORS[i % 6]);
+    }
+    let mut markers = Vec::new();
     for (x, y, low, high, i) in pts {
         let x = (x - l) / (h - l);
-        let c = C[i % 6];
+        let c = chart::COLORS[i % 6];
         if low != high && low.is_finite() && high.is_finite() {
             let (u, v) = (norm(low), norm(high));
             let n = g.height as f64 * 4.;
@@ -318,15 +411,41 @@ fn graph(p: &Value, b: &mut Buffer, r: Rect, viewer: Option<&media::Viewer>) {
                 dot(b, g, x, j as f64 / n, DIM)
             }
         }
-        dot(b, g, x, norm(y), c)
+        let y = norm(y);
+        if sparse && (0.0..=1.).contains(&x) && (0.0..=1.).contains(&y) {
+            let u = g.x + (x * f64::from(2 * g.width - 1)).round() as u16 / 2;
+            let v = g.y + ((1. - y) * f64::from(4 * g.height - 1)).round() as u16 / 4;
+            markers.push((u, v, i, c));
+        } else {
+            dot(b, g, x, y, c)
+        }
+    }
+    for (x, y, i, c) in markers {
+        b[(x, y)].set_symbol(chart::MARKS[i % 6]).set_fg(c);
+    }
+    if let Some(rows) = table {
+        for (i, row) in rows.iter().enumerate() {
+            put(
+                b,
+                r,
+                r.height - limit + i as u16,
+                row,
+                if i == 0 { DIM } else { chart::COLORS[i - 1] },
+            );
+        }
+        return;
     }
     for (i, s) in series.iter().take(limit as usize).enumerate() {
         put(
             b,
             r,
             r.height - limit + i as u16,
-            format!("• {}", clean(s["label"].as_str().unwrap_or("Series"))),
-            C[i % 6],
+            format!(
+                "{} {}",
+                chart::MARKS[i % 6],
+                clean(s["label"].as_str().unwrap_or("Series"))
+            ),
+            chart::COLORS[i % 6],
         )
     }
 }

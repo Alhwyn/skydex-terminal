@@ -51,7 +51,7 @@ pub(super) fn map(a: &App, b: &mut Buffer, r: Rect) {
         let (x, y) = project(pos);
         let u = g.x + (x * f64::from(2 * g.width - 1)).round() as u16 / 2;
         let v = g.y + ((1. - y) * f64::from(4 * g.height - 1)).round() as u16 / 4;
-        b[(u, v)].set_char('✛').set_fg(BG).set_bg(CY);
+        b[(u, v)].set_char('╋').set_fg(CY);
     }
 }
 
@@ -113,6 +113,24 @@ pub(super) fn nearby(a: &App, b: &mut Buffer, r: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cross_has_no_background_fill() {
+        let mut a = App::default();
+        a.rows.push("a".into());
+        a.db.insert(
+            "a".into(),
+            Report {
+                coords: Some((180., 0.)),
+                ..Default::default()
+            },
+        );
+        let r = Rect::new(0, 0, 80, 15);
+        let mut b = Buffer::empty(r);
+        b.set_style(r, Style::default().bg(BG));
+        map(&a, &mut b, r);
+        let cross = b.content.iter().find(|c| c.symbol() == "╋").unwrap();
+        assert_eq!((cross.fg, cross.bg), (CY, BG));
+    }
     #[test]
     fn celestial_coordinates() {
         assert_eq!(project((360., 90.)), (0., 1.));

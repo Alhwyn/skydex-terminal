@@ -42,7 +42,7 @@ For development use `cargo run --release -- --red`. Allow at least 64 × 20 cell
 
 ## Reading the sky map
 
-The dashboard plots catalog positions in equatorial coordinates. North is up and right ascension increases to the left. Colors match the topic index. The map follows the topic filter and marks the selected finding or a follow-up’s parent with ✛. Findings without valid coordinates have no marker. Several objects can share a terminal cell. These are published positions, not current ephemerides or local visibility predictions.
+The dashboard plots catalog positions in equatorial coordinates. North is up and right ascension increases to the left. Colors match the topic index. The map follows the topic filter and marks the selected finding or a follow-up’s parent with ╋. Findings without valid coordinates have no marker. Several objects can share a terminal cell. These are published positions, not current ephemerides or local visibility predictions.
 
 When a plot is unavailable, the nearest findings panel ranks other catalog entries by great-circle angular separation in degrees. This does not establish physical proximity. Click a neighbor to select it. Selecting a neighbor outside your filter resets the filter.
 
@@ -50,7 +50,7 @@ When a plot is unavailable, the nearest findings panel ranks other catalog entri
 
 Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
 
-Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. Apple Terminal and tmux use colored half-block previews. Set `SKYDEX_GRAPHICS=blocks`, `kitty`, `iterm2` or `sixel` to override detection. For precise readings use the source data.
+Graphs connect samples only for published line series. Small aligned datasets include a value table when space permits. Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. Apple Terminal and tmux prioritize the graph at full width when a figure accompanies it. Press `i` to inspect the figure. Text previews use high-contrast Braille for light-background diagrams and colored half-blocks for photographs. Zoom with `+` to resolve small details. Image-capable terminals can display the original raster alongside the graph. Set `SKYDEX_GRAPHICS=blocks`, `kitty`, `iterm2` or `sixel` to override detection. For precise readings use the source data.
 
 ## Data and privacy
 

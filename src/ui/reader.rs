@@ -79,7 +79,21 @@ fn render_image(
                 ..size
             }
             .intersection(dst);
-            Image::new(proto).render(target, b);
+            match proto {
+                media::Picture::Native(p) => Image::new(p).render(target, b),
+                media::Picture::Ink(buf) => {
+                    for y in 0..target.height {
+                        for x in 0..target.width {
+                            let src = &buf[(x, y)];
+                            if src.symbol() != " " {
+                                b[(target.x + x, target.y + y)]
+                                    .set_symbol(src.symbol())
+                                    .set_fg(src.fg);
+                            }
+                        }
+                    }
+                }
+            }
         }
         Some((_, None)) => put(b, dst, 0, "Image unavailable · see source", DIM),
         None => put(b, dst, 0, "Loading image…", DIM),
@@ -210,7 +224,11 @@ impl App {
             let r = panel(
                 b,
                 area,
-                "Image · [ ] browse · + − zoom · hjkl pan · 0 reset",
+                if media::text_mode() {
+                    "Figure · text preview · + − zoom · hjkl pan · [ ] browse · 0 reset"
+                } else {
+                    "Image · [ ] browse · + − zoom · hjkl pan · 0 reset"
+                },
                 true,
             );
             render_image(&mut self.viewer, b, r, &assets, self.p.red, borrowed);
@@ -336,7 +354,8 @@ impl App {
         } else {
             (area.height * 43 / 100).max(9).min(area.height - 9)
         };
-        let left = if assets.is_empty() {
+        let defer_image = media::text_mode() && graph_data.is_some() && !assets.is_empty();
+        let left = if assets.is_empty() || defer_image {
             0
         } else if graph_data.is_some() {
             area.width * 36 / 100
@@ -401,7 +420,11 @@ impl App {
                     width: area.width - left,
                     ..visuals
                 },
-                graph_title,
+                &if defer_image {
+                    format!("{graph_title} · i view figure · {} available", assets.len())
+                } else {
+                    graph_title.to_owned()
+                },
                 false,
             );
             if let Some(q) = graph_data {

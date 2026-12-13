@@ -23,7 +23,7 @@ pub struct Job {
 pub struct Viewer {
     pub request: Option<Job>,
     pub last: Option<Job>,
-    pub frame: Option<(Job, Option<Protocol>)>,
+    pub frame: Option<(Job, Option<Picture>)>,
     pub index: usize,
     pub zoom: u8,
     pub x: i16,
@@ -125,10 +125,9 @@ fn allowed(url: &str) -> bool {
     url.starts_with("https://skydex.org/api/cutout?")
         || url.starts_with("https://raw.githubusercontent.com/macrogrants/skydex/main/findings/")
 }
-#[allow(deprecated)] // Avoid querying stdin concurrently with crossterm.
-fn pick() -> Picker {
+fn mode() -> ProtocolType {
     let env = |name| std::env::var(name).unwrap_or_default();
-    let mode = match env("SKYDEX_GRAPHICS").as_str() {
+    match env("SKYDEX_GRAPHICS").as_str() {
         "kitty" => ProtocolType::Kitty,
         "iterm2" => ProtocolType::Iterm2,
         "sixel" => ProtocolType::Sixel,
@@ -149,7 +148,13 @@ fn pick() -> Picker {
             ProtocolType::Sixel
         }
         _ => ProtocolType::Halfblocks,
-    };
+    }
+}
+pub fn text_mode() -> bool {
+    mode() == ProtocolType::Halfblocks
+}
+#[allow(deprecated)] // Avoid querying stdin concurrently with crossterm.
+fn pick() -> Picker {
     let size = crossterm::terminal::window_size()
         .ok()
         .and_then(|s| {
@@ -161,10 +166,81 @@ fn pick() -> Picker {
         .filter(|(w, h)| *w > 0 && *h > 0)
         .unwrap_or((8, 16));
     let mut p = Picker::from_fontsize(size);
-    p.set_protocol_type(mode);
+    p.set_protocol_type(mode());
     p
 }
-fn render(bytes: Vec<u8>, j: Job) -> Option<Protocol> {
+pub enum Picture {
+    Native(Protocol),
+    Ink(ratatui::buffer::Buffer),
+}
+impl Picture {
+    pub fn area(&self) -> Rect {
+        match self {
+            Self::Native(p) => p.area(),
+            Self::Ink(b) => b.area,
+        }
+    }
+}
+
+// In a text terminal, preserve fine strokes from paper plots at 2×4 samples
+// per cell. Photographs keep their continuous tones in the block renderer.
+fn ink(img: &DynamicImage, job: &Job) -> Option<Picture> {
+    use ratatui::{buffer::Buffer, style::Color};
+    let small = img.thumbnail(64, 64).into_rgba8();
+    let paper = small
+        .pixels()
+        .filter(|p| p[3] < 32 || p[0].min(p[1]).min(p[2]) > 208)
+        .count();
+    if paper * 2 < small.len() / 4 {
+        return None;
+    }
+    let r = job.dimensions;
+    let sample = img
+        .resize(
+            u32::from(r.width) * 2,
+            u32::from(r.height) * 4,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_rgba8();
+    let mut out = Buffer::empty(Rect::new(
+        0,
+        0,
+        sample.width().div_ceil(2) as u16,
+        sample.height().div_ceil(4) as u16,
+    ));
+    let mut strength = vec![0; out.content.len()];
+    for (x, y, p) in sample.enumerate_pixels() {
+        let [r, g, b, a] = p.0;
+        let faint = r.min(g).min(b);
+        let contrast = u16::from(255 - faint) * u16::from(a) / 255;
+        if contrast < 26 {
+            continue;
+        }
+        let (u, v) = (x as u16 / 2, y as u16 / 4);
+        let idx = usize::from(v) * usize::from(out.area.width) + usize::from(u);
+        let cell = &mut out[(u, v)];
+        let bit = [1, 2, 4, 64, 8, 16, 32, 128][(x % 2 * 4 + y % 4) as usize];
+        let prev = (cell.symbol().chars().next()? as u32).saturating_sub(0x2800);
+        cell.set_char(char::from_u32(0x2800 | prev | bit)?);
+        let chroma = r.max(g).max(b) - faint;
+        let score = contrast + u16::from(chroma) * 3;
+        if score > strength[idx] {
+            strength[idx] = score;
+            let luminance = (108 + contrast * 2 / 3).min(245) as u8;
+            let color = if job.red {
+                Color::Rgb(luminance, 0, 0)
+            } else if chroma < 14 {
+                Color::Rgb(luminance, luminance, luminance)
+            } else {
+                let boost = |c: u8| (80 + u16::from(c - faint) * 175 / u16::from(chroma)) as u8;
+                Color::Rgb(boost(r), boost(g), boost(b))
+            };
+            cell.set_fg(color);
+        }
+    }
+    Some(Picture::Ink(out))
+}
+fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
     let mut img = if j.url.ends_with(".svg") {
         let mut opt = resvg::usvg::Options::default();
         opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
@@ -203,6 +279,12 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Protocol> {
         let (y, h) = crop(img.height(), j.y);
         img = img.crop_imm(x, y, w, h);
     }
+    if text_mode()
+        && std::env::var("SKYDEX_GRAPHICS").as_deref() != Ok("blocks")
+        && let Some(preview) = ink(&img, &j)
+    {
+        return Some(preview);
+    }
     if j.red {
         let mut buf = img.into_rgba8();
         for p in buf.pixels_mut() {
@@ -220,8 +302,9 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Protocol> {
         Resize::Scale(Some(image::imageops::FilterType::Triangle)),
     )
     .ok()
+    .map(Picture::Native)
 }
-async fn image(c: &Client, db: &Connection, j: &Job, offline: bool) -> Option<Protocol> {
+async fn image(c: &Client, db: &Connection, j: &Job, offline: bool) -> Option<Picture> {
     if !allowed(&j.url) {
         return None;
     }
@@ -378,6 +461,26 @@ mod tests {
             "https://skydex.org/api/cutout?ra=90&dec=-20&fov=60&survey=auto"
         );
         assert!(figures(&v, Some(&V::Null)).is_empty());
+    }
+    #[test]
+    fn paper_preview_preserves_ink_and_clears_background() {
+        let mut paper = image::RgbaImage::from_pixel(40, 40, image::Rgba([255; 4]));
+        paper.put_pixel(13, 14, image::Rgba([0, 0, 0, 255]));
+        let job = Job {
+            dimensions: Rect::new(0, 0, 20, 10),
+            red: true,
+            ..Default::default()
+        };
+        let Some(Picture::Ink(buf)) = ink(&DynamicImage::ImageRgba8(paper), &job) else {
+            panic!("expected ink")
+        };
+        assert_eq!(buf[(0, 0)].symbol(), " ");
+        assert_eq!(buf[(6, 3)].symbol(), "⠠");
+        assert!(matches!(
+            buf[(6, 3)].fg,
+            ratatui::style::Color::Rgb(_, 0, 0)
+        ));
+        assert!(ink(&DynamicImage::new_rgb8(40, 40), &job).is_none());
     }
     #[test]
     fn decode_and_zoom() {

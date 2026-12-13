@@ -17,10 +17,7 @@ pub enum Update {
     Checked(i64),
     Fail(String),
     Detail(String, Value),
-    Frame(
-        crate::media::Job,
-        Box<Option<ratatui_image::protocol::Protocol>>,
-    ),
+    Frame(crate::media::Job, Box<Option<crate::media::Picture>>),
 }
 pub fn db() -> Connection {
     let path = std::env::var_os("SKYDEX_HOME")
