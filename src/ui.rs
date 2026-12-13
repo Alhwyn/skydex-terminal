@@ -496,6 +496,8 @@ impl App {
                     0,
                     if self.view == View::Main {
                         " / search   ↵ read   f feed   w save   m map   d red   ? keys   q quit"
+                    } else if media::mode().is_none() {
+                        " Esc back  ↑↓ scroll  g graph  6 raw  d red  ·  Images require iTerm2 or another graphics terminal"
                     } else {
                         " Esc back  ↑↓ scroll  i image  g graph  [ ] frames  + − zoom  6 raw  d red"
                     },

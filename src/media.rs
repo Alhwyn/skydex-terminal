@@ -24,7 +24,7 @@ pub struct Viewer {
     pub inline_area: Option<Rect>,
     pub request: Option<Job>,
     pub last: Option<Job>,
-    pub frame: Option<(Job, Option<Picture>)>,
+    pub frame: Option<(Job, Option<Protocol>)>,
     pub index: usize,
     pub zoom: u8,
     pub x: i16,
@@ -39,7 +39,7 @@ impl Viewer {
         out: &mut impl std::io::Write,
         shown: &mut Option<(Job, Rect)>,
     ) -> std::io::Result<()> {
-        let (Some(area), Some((job, Some(Picture::Native(Protocol::ITerm2(image)))))) =
+        let (Some(area), Some((job, Some(Protocol::ITerm2(image))))) =
             (self.inline_area, self.frame.as_ref())
         else {
             *shown = None;
@@ -68,7 +68,7 @@ impl Viewer {
         use crate::K::*;
         let step = 64;
         match k {
-            Char('i' | 'I') => {
+            Char('i' | 'I') if mode().is_some() => {
                 self.full = !self.full;
                 self.graph = false;
                 self.reset()
@@ -91,11 +91,11 @@ impl Viewer {
                     self.reset()
                 }
             }
-            Char('[') | Left if !self.graph => {
+            Char('[') | Left if !self.graph && mode().is_some() => {
                 self.index = self.index.wrapping_sub(1);
                 self.reset()
             }
-            Char(']') | Right if !self.graph => {
+            Char(']') | Right if !self.graph && mode().is_some() => {
                 self.index = self.index.wrapping_add(1);
                 self.reset()
             }
@@ -152,36 +152,38 @@ fn allowed(url: &str) -> bool {
     url.starts_with("https://skydex.org/api/cutout?")
         || url.starts_with("https://raw.githubusercontent.com/macrogrants/skydex/main/findings/")
 }
-fn mode() -> ProtocolType {
-    let env = |name| std::env::var(name).unwrap_or_default();
+pub fn mode() -> Option<ProtocolType> {
+    detect(|key| std::env::var(key).unwrap_or_default())
+}
+
+fn detect(env: impl Fn(&str) -> String) -> Option<ProtocolType> {
+    let term = env("TERM");
+    let program = env("TERM_PROGRAM");
+    if program == "Apple_Terminal"
+        || !env("TMUX").is_empty()
+        || term.starts_with("screen")
+        || term.starts_with("tmux")
+    {
+        return None;
+    }
     match env("SKYDEX_GRAPHICS").as_str() {
-        "kitty" => ProtocolType::Kitty,
-        "iterm2" => ProtocolType::Iterm2,
-        "sixel" => ProtocolType::Sixel,
-        "blocks" => ProtocolType::Halfblocks,
-        _ if !env("TMUX").is_empty() || env("TERM").starts_with("screen") => {
-            ProtocolType::Halfblocks
-        }
+        "off" | "blocks" => None,
+        "iterm2" => Some(ProtocolType::Iterm2),
+        "kitty" => Some(ProtocolType::Kitty),
+        "sixel" => Some(ProtocolType::Sixel),
+        _ if matches!(program.as_str(), "iTerm.app" | "WezTerm") => Some(ProtocolType::Iterm2),
         _ if !env("KITTY_WINDOW_ID").is_empty()
-            || env("TERM").contains("kitty")
-            || env("TERM_PROGRAM") == "ghostty" =>
+            || term.contains("kitty")
+            || program == "ghostty" =>
         {
-            ProtocolType::Kitty
+            Some(ProtocolType::Kitty)
         }
-        _ if matches!(env("TERM_PROGRAM").as_str(), "iTerm.app" | "WezTerm") => {
-            ProtocolType::Iterm2
-        }
-        _ if env("TERM").contains("sixel") || env("TERM_PROGRAM") == "mintty" => {
-            ProtocolType::Sixel
-        }
-        _ => ProtocolType::Halfblocks,
+        _ if term.contains("sixel") || program == "mintty" => Some(ProtocolType::Sixel),
+        _ => None,
     }
 }
-pub fn text_mode() -> bool {
-    mode() == ProtocolType::Halfblocks
-}
 #[allow(deprecated)] // Avoid querying stdin concurrently with crossterm.
-fn pick() -> Picker {
+fn pick(protocol: ProtocolType) -> Picker {
     let size = crossterm::terminal::window_size()
         .ok()
         .and_then(|s| {
@@ -193,79 +195,8 @@ fn pick() -> Picker {
         .filter(|(w, h)| *w > 0 && *h > 0)
         .unwrap_or((8, 16));
     let mut p = Picker::from_fontsize(size);
-    p.set_protocol_type(mode());
+    p.set_protocol_type(protocol);
     p
-}
-pub enum Picture {
-    Native(Protocol),
-    Ink(ratatui::buffer::Buffer),
-}
-impl Picture {
-    pub fn area(&self) -> Rect {
-        match self {
-            Self::Native(p) => p.area(),
-            Self::Ink(b) => b.area,
-        }
-    }
-}
-
-// In a text terminal, preserve fine strokes from paper plots at 2×4 samples
-// per cell. Photographs keep their continuous tones in the block renderer.
-fn ink(img: &DynamicImage, job: &Job) -> Option<Picture> {
-    use ratatui::{buffer::Buffer, style::Color};
-    let small = img.thumbnail(64, 64).into_rgba8();
-    let paper = small
-        .pixels()
-        .filter(|p| p[3] < 32 || p[0].min(p[1]).min(p[2]) > 208)
-        .count();
-    if paper * 2 < small.len() / 4 {
-        return None;
-    }
-    let r = job.dimensions;
-    let sample = img
-        .resize(
-            u32::from(r.width) * 2,
-            u32::from(r.height) * 4,
-            image::imageops::FilterType::Lanczos3,
-        )
-        .into_rgba8();
-    let mut out = Buffer::empty(Rect::new(
-        0,
-        0,
-        sample.width().div_ceil(2) as u16,
-        sample.height().div_ceil(4) as u16,
-    ));
-    let mut strength = vec![0; out.content.len()];
-    for (x, y, p) in sample.enumerate_pixels() {
-        let [r, g, b, a] = p.0;
-        let faint = r.min(g).min(b);
-        let contrast = u16::from(255 - faint) * u16::from(a) / 255;
-        if contrast < 26 {
-            continue;
-        }
-        let (u, v) = (x as u16 / 2, y as u16 / 4);
-        let idx = usize::from(v) * usize::from(out.area.width) + usize::from(u);
-        let cell = &mut out[(u, v)];
-        let bit = [1, 2, 4, 64, 8, 16, 32, 128][(x % 2 * 4 + y % 4) as usize];
-        let prev = (cell.symbol().chars().next()? as u32).saturating_sub(0x2800);
-        cell.set_char(char::from_u32(0x2800 | prev | bit)?);
-        let chroma = r.max(g).max(b) - faint;
-        let score = contrast + u16::from(chroma) * 3;
-        if score > strength[idx] {
-            strength[idx] = score;
-            let luminance = (108 + contrast * 2 / 3).min(245) as u8;
-            let color = if job.red {
-                Color::Rgb(luminance, 0, 0)
-            } else if chroma < 14 {
-                Color::Rgb(luminance, luminance, luminance)
-            } else {
-                let boost = |c: u8| (80 + u16::from(c - faint) * 175 / u16::from(chroma)) as u8;
-                Color::Rgb(boost(r), boost(g), boost(b))
-            };
-            cell.set_fg(color);
-        }
-    }
-    Some(Picture::Ink(out))
 }
 // Let iTerm2 scale the full-resolution PNG to a rectangle specified in cells.
 // The library defaults to pixel dimensions, which can overflow a small pane.
@@ -293,7 +224,7 @@ fn inline_image(img: DynamicImage, mut area: Rect, font: (u16, u16)) -> Option<P
         .replace_range(start..start + pixels.len(), &cells);
     Some(Protocol::ITerm2(proto))
 }
-fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
+fn render(bytes: Vec<u8>, j: Job, protocol: ProtocolType) -> Option<Protocol> {
     let mut img = if j.url.ends_with(".svg") {
         let mut opt = resvg::usvg::Options::default();
         opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
@@ -332,12 +263,6 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
         let (y, h) = crop(img.height(), j.y);
         img = img.crop_imm(x, y, w, h);
     }
-    if text_mode()
-        && std::env::var("SKYDEX_GRAPHICS").as_deref() != Ok("blocks")
-        && let Some(preview) = ink(&img, &j)
-    {
-        return Some(preview);
-    }
     if j.red {
         let mut buf = img.into_rgba8();
         for p in buf.pixels_mut() {
@@ -347,9 +272,9 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
         }
         img = DynamicImage::ImageRgba8(buf);
     }
-    let mut p = pick();
+    let mut p = pick(protocol);
     if p.protocol_type() == ProtocolType::Iterm2 {
-        return inline_image(img, j.dimensions, p.font_size()).map(Picture::Native);
+        return inline_image(img, j.dimensions, p.font_size());
     }
     p.set_background_color([0, 0, 0, 255]);
     p.new_protocol(
@@ -358,9 +283,9 @@ fn render(bytes: Vec<u8>, j: Job) -> Option<Picture> {
         Resize::Scale(Some(image::imageops::FilterType::Lanczos3)),
     )
     .ok()
-    .map(Picture::Native)
 }
-async fn image(c: &Client, db: &Connection, j: &Job, offline: bool) -> Option<Picture> {
+async fn image(c: &Client, db: &Connection, j: &Job, offline: bool) -> Option<Protocol> {
+    let protocol = mode()?;
     if !allowed(&j.url) {
         return None;
     }
@@ -392,7 +317,7 @@ async fn image(c: &Client, db: &Connection, j: &Job, offline: bool) -> Option<Pi
         v
     };
     let job = j.clone();
-    let result = tokio::task::spawn_blocking(move || render(bytes, job))
+    let result = tokio::task::spawn_blocking(move || render(bytes, job, protocol))
         .await
         .ok()
         .flatten();
@@ -519,24 +444,24 @@ mod tests {
         assert!(figures(&v, Some(&V::Null)).is_empty());
     }
     #[test]
-    fn paper_preview_preserves_ink_and_clears_background() {
-        let mut paper = image::RgbaImage::from_pixel(40, 40, image::Rgba([255; 4]));
-        paper.put_pixel(13, 14, image::Rgba([0, 0, 0, 255]));
-        let job = Job {
-            dimensions: Rect::new(0, 0, 20, 10),
-            red: true,
-            ..Default::default()
-        };
-        let Some(Picture::Ink(buf)) = ink(&DynamicImage::ImageRgba8(paper), &job) else {
-            panic!("expected ink")
-        };
-        assert_eq!(buf[(0, 0)].symbol(), " ");
-        assert_eq!(buf[(6, 3)].symbol(), "⠠");
-        assert!(matches!(
-            buf[(6, 3)].fg,
-            ratatui::style::Color::Rgb(_, 0, 0)
-        ));
-        assert!(ink(&DynamicImage::new_rgb8(40, 40), &job).is_none());
+    fn no_character_image_fallback() {
+        for (program, term, expected) in [
+            ("Apple_Terminal", "xterm-256color", None),
+            ("", "xterm-256color", None),
+            ("iTerm.app", "tmux-256color", None),
+            ("iTerm.app", "xterm-256color", Some(ProtocolType::Iterm2)),
+            ("ghostty", "xterm-ghostty", Some(ProtocolType::Kitty)),
+        ] {
+            assert_eq!(
+                detect(|key| match key {
+                    "TERM_PROGRAM" => program,
+                    "TERM" => term,
+                    _ => "",
+                }
+                .into()),
+                expected
+            );
+        }
     }
     #[test]
     fn inline_image_only_repaints_when_needed() {
@@ -544,7 +469,7 @@ mod tests {
         let protocol = inline_image(DynamicImage::new_rgb8(60, 40), area, (8, 16)).unwrap();
         let mut viewer = Viewer {
             inline_area: Some(area),
-            frame: Some((Job::default(), Some(Picture::Native(protocol)))),
+            frame: Some((Job::default(), Some(protocol))),
             ..Default::default()
         };
         let mut shown = None;
@@ -584,7 +509,7 @@ mod tests {
             red: true,
             ..Default::default()
         };
-        assert!(render(vec![1, 2, 3], j.clone()).is_none());
+        assert!(render(vec![1, 2, 3], j.clone(), ProtocolType::Iterm2).is_none());
         for format in [
             image::ImageFormat::Png,
             image::ImageFormat::Jpeg,
@@ -594,9 +519,12 @@ mod tests {
             DynamicImage::new_rgb8(60, 40)
                 .write_to(&mut data, format)
                 .unwrap();
-            assert!(render(data.into_inner(), j.clone()).is_some());
+            assert!(matches!(
+                render(data.into_inner(), j.clone(), ProtocolType::Iterm2),
+                Some(Protocol::ITerm2(_))
+            ));
         }
         j.url = "test.svg".into();
-        assert!(render(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect width="10" height="20" fill="red"/></svg>"#.to_vec(),j).is_some());
+        assert!(render(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect width="10" height="20" fill="red"/></svg>"#.to_vec(),j,ProtocolType::Iterm2).is_some());
     }
 }
