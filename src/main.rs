@@ -694,12 +694,18 @@ mod tests {
                 serde_json::json!({"_viewer":{"ra":12,"dec":20,"fovArcsec":60}}),
             ));
             a.draw(&mut b);
-            let preview = a.viewer.request.as_ref().unwrap().dimensions;
-            assert!(preview.width > 0 && preview.width < w / 2);
-            a.key(K::Char('i'));
-            a.draw(&mut b);
-            assert!(a.viewer.request.is_some());
-            a.key(K::Esc);
+            if media::mode().is_some() {
+                let preview = a.viewer.request.as_ref().unwrap().dimensions;
+                assert!(preview.width > 0 && preview.width < w / 2);
+                a.key(K::Char('i'));
+                a.draw(&mut b);
+                assert!(a.viewer.request.is_some());
+                a.key(K::Esc);
+            } else {
+                assert!(a.viewer.request.is_none());
+                a.key(K::Char('i'));
+                assert!(!a.viewer.full);
+            }
             a.key(K::Right);
             assert_eq!(a.tab, 0);
             for key in ['i', '+', 'g', '+', 'g', '6', '6'] {

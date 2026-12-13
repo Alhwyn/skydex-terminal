@@ -81,7 +81,7 @@ fn render_image(
             }
             .intersection(dst);
             match proto {
-                media::Picture::Native(ratatui_image::protocol::Protocol::ITerm2(_)) => {
+                ratatui_image::protocol::Protocol::ITerm2(_) => {
                     view.inline_area = Some(target);
                     for y in target.top()..target.bottom() {
                         for x in target.left()..target.right() {
@@ -89,19 +89,7 @@ fn render_image(
                         }
                     }
                 }
-                media::Picture::Native(p) => Image::new(p).render(target, b),
-                media::Picture::Ink(buf) => {
-                    for y in 0..target.height {
-                        for x in 0..target.width {
-                            let src = &buf[(x, y)];
-                            if src.symbol() != " " {
-                                b[(target.x + x, target.y + y)]
-                                    .set_symbol(src.symbol())
-                                    .set_fg(src.fg);
-                            }
-                        }
-                    }
-                }
+                p => Image::new(p).render(target, b),
             }
         }
         Some((_, None)) => put(b, dst, 0, "Image unavailable · see source", DIM),
@@ -233,11 +221,7 @@ impl App {
             let r = panel(
                 b,
                 area,
-                if media::text_mode() {
-                    "Figure · text preview · + − zoom · hjkl pan · [ ] browse · 0 reset"
-                } else {
-                    "Image · [ ] browse · + − zoom · hjkl pan · 0 reset"
-                },
+                "Image · [ ] browse · + − zoom · hjkl pan · 0 reset",
                 true,
             );
             render_image(&mut self.viewer, b, r, &assets, self.p.red, borrowed);
@@ -370,7 +354,7 @@ impl App {
         } else {
             (area.height * 43 / 100).max(9).min(area.height - 9)
         };
-        let left = if assets.is_empty() {
+        let left = if assets.is_empty() || media::mode().is_none() {
             0
         } else if graph_data.is_some() {
             area.width * 40 / 100

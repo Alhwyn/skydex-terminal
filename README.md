@@ -27,7 +27,7 @@ open -a iTerm
 
 Run `skydex` **inside iTerm2** outside tmux. Open a report with Enter. Press `i` for a full-screen figure, `+` to zoom, `h j k l` to pan, and `0` to reset. Skydex sends the decoded raster at source resolution as PNG and fits it to the pane. Zoom crops from the source. The detail available depends on the original survey or figure.
 
-If automatic detection fails inside iTerm2, run `SKYDEX_GRAPHICS=iterm2 skydex`. Apple Terminal uses text previews and cannot gain image support from this setting.
+If automatic detection fails inside iTerm2, run `SKYDEX_GRAPHICS=iterm2 skydex`. Apple Terminal and tmux omit the image pane. The graph uses the available width and no figure is downloaded.
 
 For a dedicated window, create a [Skydex profile](https://iterm2.com/documentation-dynamic-profiles.html) in iTerm2 with 160 columns, 48 rows and the absolute path from `command -v skydex` as its custom command. Select it from the Profiles menu to launch a fresh session after an update.
 
@@ -65,7 +65,7 @@ When a plot is unavailable, the nearest findings panel ranks other catalog entri
 
 Click a report to select it and click again or press Enter to read it. The summary, evidence, updates and source links scroll together. Evidence tables wrap within columns and switch to labeled rows when space is tight. Wide terminals show up to three columns. Enter inside the reader opens related reports when available. Research claims retain their source status and may be preliminary.
 
-Graphs connect samples only for published line series. Small aligned datasets include a value table when space permits. Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. The selected figure appears at top left beside the graph, including in Apple Terminal and tmux. Press `i` to inspect it full screen. Text previews use high-contrast Braille for light-background diagrams and colored half-blocks for photographs. Zoom with `+` to resolve small details. Image-capable terminals can display the original raster alongside the graph. Set `SKYDEX_GRAPHICS=blocks`, `kitty`, `iterm2` or `sixel` to override detection. For precise readings use the source data.
+Graphs connect samples only for published line series. Small aligned datasets include a value table when space permits. Graphs show published samples, with vertical uncertainty bars where supplied, and honor logarithmic scales and inverted Y axes. Figures from the original finding are labeled when a follow-up has none. On graphics-capable terminals the selected figure appears at top left beside the graph. Press `i` for full screen and `+` to zoom. Set `SKYDEX_GRAPHICS` to `iterm2`, `kitty` or `sixel` for a compatible terminal, or `off` to disable images. Skydex never converts images to text. For precise readings use the source data.
 
 ## Data and privacy
 
