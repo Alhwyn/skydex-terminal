@@ -474,7 +474,8 @@ fn main() -> io::Result<()> {
         crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
         let mut last = Instant::now();
         let mut dirty = true;
-        loop {
+        let mut shown = None;
+        'run: loop {
             while let Ok(u) = recv.try_recv() {
                 a.apply(u);
                 dirty = true
@@ -499,12 +500,14 @@ fn main() -> io::Result<()> {
                     }
                 });
                 a.viewer.request = None;
+                a.viewer.inline_area = None;
                 terminal.draw(|f| {
                     a.draw(f.buffer_mut());
                     if indexed {
                         ui::indexed_colors(f.buffer_mut());
                     }
                 })?;
+                a.viewer.draw_inline(&mut io::stdout().lock(), &mut shown)?;
                 if a.viewer.request != a.viewer.last {
                     a.viewer.last = a.viewer.request.take();
                     let _ = jobs.send(a.viewer.last.clone());
@@ -512,21 +515,42 @@ fn main() -> io::Result<()> {
                 dirty = false;
                 last = Instant::now()
             }
-            if !event::poll(Duration::from_millis(100))? {
+            let waiting = a.view == View::Read
+                && (a
+                    .open_slug
+                    .as_ref()
+                    .is_some_and(|slug| a.detail.as_ref().is_none_or(|(s, _)| s != slug))
+                    || a.viewer.last.as_ref().is_some_and(|job| {
+                        a.viewer.frame.as_ref().is_none_or(|(key, _)| job != key)
+                    }));
+            let timeout = if waiting { 10 } else { 100 };
+            if !event::poll(Duration::from_millis(timeout))? {
                 continue;
             }
-            dirty = true;
-            match event::read()? {
-                Event::Key(k) if k.kind != event::KeyEventKind::Release => {
-                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == K::Char('c')
-                        || a.key(k.code)
-                    {
-                        break;
+            // Collapse queued scroll and resize bursts into a single frame.
+            for _ in 0..32 {
+                match event::read()? {
+                    Event::Key(k) if k.kind != event::KeyEventKind::Release => {
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == K::Char('c')
+                            || a.key(k.code)
+                        {
+                            break 'run;
+                        }
+                        dirty = true;
                     }
+                    Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved) => {
+                        a.mouse(m);
+                        dirty = true;
+                    }
+                    Event::Resize(..) => {
+                        shown = None;
+                        dirty = true;
+                    }
+                    _ => {}
                 }
-                Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved) => a.mouse(m),
-                Event::Resize(..) => {}
-                _ => dirty = false,
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
             }
         }
         Ok(())

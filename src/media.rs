@@ -21,6 +21,7 @@ pub struct Job {
 }
 #[derive(Default)]
 pub struct Viewer {
+    pub inline_area: Option<Rect>,
     pub request: Option<Job>,
     pub last: Option<Job>,
     pub frame: Option<(Job, Option<Picture>)>,
@@ -32,6 +33,32 @@ pub struct Viewer {
     pub graph: bool,
 }
 impl Viewer {
+    // Keep OSC image payloads out of Ratatui's character-width and diff passes.
+    pub fn draw_inline(
+        &self,
+        out: &mut impl std::io::Write,
+        shown: &mut Option<(Job, Rect)>,
+    ) -> std::io::Result<()> {
+        let (Some(area), Some((job, Some(Picture::Native(Protocol::ITerm2(image)))))) =
+            (self.inline_area, self.frame.as_ref())
+        else {
+            *shown = None;
+            return Ok(());
+        };
+        if shown
+            .as_ref()
+            .is_some_and(|(prev, rect)| prev == job && *rect == area)
+        {
+            return Ok(());
+        }
+        use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
+        crossterm::queue!(out, SavePosition, MoveTo(area.x, area.y))?;
+        out.write_all(image.data.as_bytes())?;
+        crossterm::queue!(out, RestorePosition)?;
+        out.flush()?;
+        *shown = Some((job.clone(), area));
+        Ok(())
+    }
     pub fn reset(&mut self) {
         self.zoom = 0;
         self.x = 0;
@@ -510,6 +537,29 @@ mod tests {
             ratatui::style::Color::Rgb(_, 0, 0)
         ));
         assert!(ink(&DynamicImage::new_rgb8(40, 40), &job).is_none());
+    }
+    #[test]
+    fn inline_image_only_repaints_when_needed() {
+        let area = Rect::new(2, 3, 12, 4);
+        let protocol = inline_image(DynamicImage::new_rgb8(60, 40), area, (8, 16)).unwrap();
+        let mut viewer = Viewer {
+            inline_area: Some(area),
+            frame: Some((Job::default(), Some(Picture::Native(protocol)))),
+            ..Default::default()
+        };
+        let mut shown = None;
+        let mut bytes = Vec::new();
+        viewer.draw_inline(&mut bytes, &mut shown).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("1337;File="));
+        bytes.clear();
+        viewer.draw_inline(&mut bytes, &mut shown).unwrap();
+        assert!(bytes.is_empty());
+        viewer.inline_area = None;
+        viewer.draw_inline(&mut bytes, &mut shown).unwrap();
+        assert!(shown.is_none());
+        viewer.inline_area = Some(area);
+        viewer.draw_inline(&mut bytes, &mut shown).unwrap();
+        assert!(!bytes.is_empty());
     }
     #[test]
     fn iterm_preserves_pixels_and_fits_cells() {
