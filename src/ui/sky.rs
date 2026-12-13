@@ -51,7 +51,23 @@ pub(super) fn map(a: &App, b: &mut Buffer, r: Rect) {
         let (x, y) = project(pos);
         let u = g.x + (x * f64::from(2 * g.width - 1)).round() as u16 / 2;
         let v = g.y + ((1. - y) * f64::from(4 * g.height - 1)).round() as u16 / 4;
-        b[(u, v)].set_char('╋').set_fg(CY);
+        // Terminal cells are roughly twice as tall as they are wide.
+        // Clip each arm independently so edge targets stay at their coordinates.
+        for (dx, dy, symbol) in [
+            (0, -1, '╻'),
+            (-2, 0, '╺'),
+            (-1, 0, '━'),
+            (0, 0, '╋'),
+            (1, 0, '━'),
+            (2, 0, '╸'),
+            (0, 1, '╹'),
+        ] {
+            if let (Some(x), Some(y)) = (u.checked_add_signed(dx), v.checked_add_signed(dy))
+                && g.contains((x, y).into())
+            {
+                b[(x, y)].set_char(symbol).set_fg(CY);
+            }
+        }
     }
 }
 
@@ -128,8 +144,25 @@ mod tests {
         let mut b = Buffer::empty(r);
         b.set_style(r, Style::default().bg(BG));
         map(&a, &mut b, r);
-        let cross = b.content.iter().find(|c| c.symbol() == "╋").unwrap();
-        assert_eq!((cross.fg, cross.bg), (CY, BG));
+        for (x, y, symbol) in [
+            (42, 5, "╻"),
+            (42, 7, "╹"),
+            (40, 6, "╺"),
+            (41, 6, "━"),
+            (42, 6, "╋"),
+            (43, 6, "━"),
+            (44, 6, "╸"),
+        ] {
+            let c = &b[(x, y)];
+            assert_eq!((c.symbol(), c.fg, c.bg), (symbol, CY, BG));
+        }
+        for (ra, dec, x, y) in [(360., 90., 5, 0), (0., -90., 79, 12)] {
+            a.db.get_mut("a").unwrap().coords = Some((ra, dec));
+            let mut b = Buffer::empty(r);
+            map(&a, &mut b, r);
+            assert_eq!(b[(x, y)].symbol(), "╋");
+            assert_eq!(b[(4, y)].symbol(), "│");
+        }
     }
     #[test]
     fn celestial_coordinates() {
