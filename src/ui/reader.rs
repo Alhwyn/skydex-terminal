@@ -81,6 +81,14 @@ fn render_image(
             }
             .intersection(dst);
             match proto {
+                media::Picture::Native(ratatui_image::protocol::Protocol::ITerm2(_)) => {
+                    view.inline_area = Some(target);
+                    for y in target.top()..target.bottom() {
+                        for x in target.left()..target.right() {
+                            b[(x, y)].set_skip(true);
+                        }
+                    }
+                }
                 media::Picture::Native(p) => Image::new(p).render(target, b),
                 media::Picture::Ink(buf) => {
                     for y in 0..target.height {

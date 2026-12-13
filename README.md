@@ -29,6 +29,8 @@ Run `skydex` **inside iTerm2** outside tmux. Open a report with Enter. Press `i`
 
 If automatic detection fails inside iTerm2, run `SKYDEX_GRAPHICS=iterm2 skydex`. Apple Terminal uses text previews and cannot gain image support from this setting.
 
+For a dedicated window, create a [Skydex profile](https://iterm2.com/documentation-dynamic-profiles.html) in iTerm2 with 160 columns, 48 rows and the absolute path from `command -v skydex` as its custom command. Select it from the Profiles menu to launch a fresh session after an update.
+
 ## Controls
 
 | Key | Action |
