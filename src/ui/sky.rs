@@ -51,22 +51,23 @@ pub(super) fn map(a: &App, b: &mut Buffer, r: Rect) {
         let (x, y) = project(pos);
         let u = g.x + (x * f64::from(2 * g.width - 1)).round() as u16 / 2;
         let v = g.y + ((1. - y) * f64::from(4 * g.height - 1)).round() as u16 / 4;
-        // Terminal cells are roughly twice as tall as they are wide.
-        // Clip each arm independently so edge targets stay at their coordinates.
-        for (dx, dy, symbol) in [
-            (0, -1, '╻'),
-            (-2, 0, '╺'),
-            (-1, 0, '━'),
-            (0, 0, '╋'),
-            (1, 0, '━'),
-            (2, 0, '╸'),
-            (0, 1, '╹'),
-        ] {
+        // Three full rows vertically. Half-cell end caps allow even horizontal spans.
+        let width = (3. * a.cell_aspect.unwrap_or(2.)).round().clamp(3., 12.) as i16;
+        let radius = width / 2;
+        let mut mark = |dx, dy, symbol| {
             if let (Some(x), Some(y)) = (u.checked_add_signed(dx), v.checked_add_signed(dy))
                 && g.contains((x, y).into())
             {
                 b[(x, y)].set_char(symbol).set_fg(CY);
             }
+        };
+        mark(0, -1, '┃');
+        mark(0, 1, '┃');
+        mark(0, 0, '╋');
+        for d in 1..=radius {
+            let half = d == radius && width % 2 == 0;
+            mark(-d, 0, if half { '╺' } else { '━' });
+            mark(d, 0, if half { '╸' } else { '━' });
         }
     }
 }
@@ -145,16 +146,29 @@ mod tests {
         b.set_style(r, Style::default().bg(BG));
         map(&a, &mut b, r);
         for (x, y, symbol) in [
-            (42, 5, "╻"),
-            (42, 7, "╹"),
-            (40, 6, "╺"),
+            (42, 5, "┃"),
+            (42, 7, "┃"),
+            (39, 6, "╺"),
+            (40, 6, "━"),
             (41, 6, "━"),
             (42, 6, "╋"),
             (43, 6, "━"),
-            (44, 6, "╸"),
+            (44, 6, "━"),
+            (45, 6, "╸"),
         ] {
             let c = &b[(x, y)];
             assert_eq!((c.symbol(), c.fg, c.bg), (symbol, CY, BG));
+        }
+        for (ratio, expected) in [(1., " ━╋━ "), (1.5, "━━╋━━"), (2., "━━╋━━")]
+        {
+            a.cell_aspect = Some(ratio);
+            let mut b = Buffer::empty(r);
+            map(&a, &mut b, r);
+            let line = (40..=44)
+                .filter(|&x| b[(x, 6)].fg == CY)
+                .map(|x| b[(x, 6)].symbol())
+                .collect::<String>();
+            assert_eq!(line.trim(), expected.trim());
         }
         for (ra, dec, x, y) in [(360., 90., 5, 0), (0., -90., 79, 12)] {
             a.db.get_mut("a").unwrap().coords = Some((ra, dec));

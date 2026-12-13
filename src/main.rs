@@ -40,6 +40,7 @@ const FILTERS: [&str; 7] = [
 ];
 #[derive(Default)]
 struct App {
+    cell_aspect: Option<f64>,
     db: Catalog,
     p: Prefs,
     rows: Vec<String>,
@@ -76,6 +77,16 @@ fn date(t: i64, fmt: &str) -> String {
         .to_string()
 }
 impl App {
+    fn measure_cells(&mut self) {
+        self.cell_aspect = crossterm::terminal::window_size()
+            .ok()
+            .filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0)
+            .map(|s| {
+                f64::from(s.height) * f64::from(s.columns)
+                    / (f64::from(s.width) * f64::from(s.rows))
+            });
+    }
+
     fn current(&self) -> Option<&Report> {
         self.rows.get(self.idx).and_then(|s| self.db.get(s))
     }
@@ -465,6 +476,7 @@ fn main() -> io::Result<()> {
     crossterm::style::force_color_output(true);
     let indexed = std::env::var("TERM_PROGRAM").as_deref() == Ok("Apple_Terminal");
     let mut terminal = ratatui::init();
+    a.measure_cells();
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |event| {
         let _ = crossterm::execute!(io::stdout(), event::DisableMouseCapture);
@@ -525,7 +537,7 @@ fn main() -> io::Result<()> {
                     }
                 }
                 Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved) => a.mouse(m),
-                Event::Resize(..) => {}
+                Event::Resize(..) => a.measure_cells(),
                 _ => dirty = false,
             }
         }
