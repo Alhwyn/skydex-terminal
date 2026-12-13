@@ -9,7 +9,6 @@ use std::{collections::HashMap, sync::mpsc::Sender, time::Duration};
 use tokio::sync::mpsc::UnboundedReceiver;
 pub enum Request {
     Refresh,
-    Read(String),
 
     Stop,
 }
@@ -18,6 +17,7 @@ pub enum Update {
     Checked(i64),
     Fail(String),
     Detail(String, Value),
+    Frame(crate::media::Job, Box<Option<crate::media::Picture>>),
 }
 pub fn db() -> Connection {
     let path = std::env::var_os("SKYDEX_HOME")
@@ -152,22 +152,6 @@ async fn run(
         match task {
             Task::Command(None | Some(Request::Stop)) => break,
             Task::Command(Some(Request::Refresh)) => due = tokio::time::Instant::now(),
-            Task::Command(Some(Request::Read(slug))) => {
-                let key = format!("read/{slug}");
-                let cached = read(&db, &key).and_then(|s| serde_json::from_str::<Value>(&s).ok());
-                if let Some(v) = cached.as_ref() {
-                    let _ = tx.send(Update::Detail(slug.clone(), v.clone()));
-                }
-                if !offline
-                    && base.contains_key(&slug)
-                    && let Ok(v) = detail(&c, &slug).await
-                {
-                    let _ = write(&db, &key, &v.to_string());
-                    let _ = tx.send(Update::Detail(slug, v));
-                } else if cached.is_none() {
-                    let _ = tx.send(Update::Detail(slug, Value::Null));
-                }
-            }
             Task::Poll => {
                 let (update, secs) = match refresh(&c, &mut db, &mut base).await {
                     Ok(u) => {
